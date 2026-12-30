@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#173c37">
+    <meta name="description" content="九科智问：基于本地大模型的高中九科学习答疑助手，支持分学科模块、严格范围审核与教师授权模式。">
+    <title>九科智问 · 高中九科 AI 答疑</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="stylesheet" href="/vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="/css/app.css">
+    <script defer src="/vendor/katex/katex.min.js"></script>
+    <script defer src="/vendor/katex/contrib/auto-render.min.js"></script>
+    <script defer src="/js/app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">跳到对话区</a>
+
+<div class="app-shell" id="appShell">
+    <aside class="sidebar" id="sidebar" aria-label="学科与模块导航">
+        <div class="brand-row">
+            <div class="brand-mark" aria-hidden="true">
+                <span>九</span>
+            </div>
+            <div class="brand-copy">
+                <p class="brand-name">九科智问</p>
+                <p class="brand-sub">高中九科 · 本地 AI 答疑</p>
+            </div>
+        </div>
+
+        <div class="side-caption">
+            <span>选择学科</span>
+            <span class="side-caption-note">九大学科</span>
+        </div>
+        <div class="subject-grid" id="subjectGrid" aria-label="选择学科"></div>
+
+        <div class="side-caption module-caption">
+            <span>学习模块</span>
+            <span class="side-caption-note" id="moduleCount"></span>
+        </div>
+        <div class="module-list" id="moduleList" aria-label="选择学习模块"></div>
+
+        <div class="sidebar-spacer"></div>
+
+        <section class="teacher-card" id="teacherCard" aria-label="教师模式">
+            <div class="teacher-card-main">
+                <div class="teacher-symbol" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="4" y="10" width="16" height="11" rx="3"/>
+                        <path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+                        <circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none"/>
+                        <path d="M12 16.7v1.8"/>
+                    </svg>
+                </div>
+                <div class="teacher-copy">
+                    <p class="teacher-title">教师模式</p>
+                    <p class="teacher-state" id="teacherStateText">输入密码后可提问任意内容</p>
+                </div>
+                <button class="switch" id="teacherSwitch" type="button" role="switch" aria-checked="false" aria-label="开启教师模式">
+                    <span class="switch-knob"></span>
+                </button>
+            </div>
+            <p class="teacher-footnote" id="teacherFootnote">仅限授权教师使用，开启后不限制提问范围。</p>
+        </section>
+
+        <div class="sidebar-foot">
+            <span class="local-dot"></span>
+            <span>本地模型推理 · 对话仅保存在本机内存</span>
+        </div>
+    </aside>
+
+    <button class="sidebar-backdrop" id="sidebarBackdrop" type="button" tabindex="-1" aria-label="关闭学科导航"></button>
+
+    <main class="main" id="main">
+        <header class="topbar">
+            <button class="menu-button" id="menuButton" type="button" aria-label="打开学科导航" aria-controls="sidebar" aria-expanded="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                    <path d="M4 7h16M4 12h16M4 17h10"/>
+                </svg>
+            </button>
+            <div class="topbar-heading">
+                <div class="breadcrumb" aria-label="当前学科与模块">
+                    <span id="crumbSubject">数学</span>
+                    <span class="breadcrumb-sep">/</span>
+                    <span id="crumbModule">习题解答</span>
+                </div>
+                <div class="model-meta">
+                    <span class="status-dot checking" id="modelDot" aria-hidden="true"></span>
+                    <span id="modelStatus">正在检查本地模型…</span>
+                </div>
+            </div>
+            <div class="topbar-actions">
+                <span class="mode-pill" id="modePill">
+                    <span class="pill-dot" aria-hidden="true"></span>
+                    <span id="modePillText">仅限高中九科</span>
+                </span>
+                <button class="new-chat-button" id="newChatButton" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+                        <path d="M12 5v14M5 12h14"/>
+                    </svg>
+                    <span>新对话</span>
+                </button>
+            </div>
+        </header>
+
+        <section class="chat-scroll" id="chatScroll" aria-label="对话内容">
+            <div class="chat-content">
+                <section class="empty-state" id="emptyState" aria-labelledby="emptyTitle">
+                    <div class="hero-art" aria-hidden="true">
+                        <div class="hero-halo"></div>
+                        <div class="hero-orbit"></div>
+                        <span class="glyph glyph-1">文</span>
+                        <span class="glyph glyph-2">数</span>
+                        <span class="glyph glyph-3">英</span>
+                        <span class="glyph glyph-4">物</span>
+                        <span class="glyph glyph-5">化</span>
+                        <span class="glyph glyph-6">生</span>
+                        <div class="hero-seal"><span id="heroSealChar">九</span></div>
+                        <span class="spark spark-1">✦</span>
+                        <span class="spark spark-2">✦</span>
+                        <span class="spark spark-3">✧</span>
+                    </div>
+                    <p class="empty-eyebrow" id="emptyEyebrow">高中数学 · 习题解答</p>
+                    <h1 id="emptyTitle">今天想弄懂哪一道题？</h1>
+                    <p class="empty-desc" id="emptyDesc">输入一道数学题，九科助教会陪你理清条件、找到思路，再把每一步讲明白。</p>
+                    <div class="suggestion-grid" id="suggestionGrid" aria-label="可以这样问"></div>
+                    <p class="scope-note" id="scopeNote">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 3 5 6v5c0 4.4 2.9 8.2 7 10 4.1-1.8 7-5.6 7-10V6l-7-3Z"/>
+                            <path d="m9 12 2 2 4-4"/>
+                        </svg>
+                        <span id="scopeNoteText">当前仅回答高中九科学习问题，其他请求会收到统一提示。</span>
+                    </p>
+                </section>
+
+                <div class="message-list" id="messageList" role="log" aria-live="polite" aria-relevant="additions text" hidden></div>
+            </div>
+        </section>
+
+        <footer class="composer-area">
+            <form class="composer" id="chatForm" autocomplete="off" novalidate>
+                <label class="visually-hidden" for="messageInput">输入你的问题</label>
+                <textarea id="messageInput" rows="1" maxlength="4000" placeholder="输入数学题，或描述你卡住的地方…" aria-label="输入你的问题"></textarea>
+                <div class="composer-bottom">
+                    <span class="composer-module" id="composerModule">数学 · 习题解答</span>
+                    <span class="composer-hints">
+                        <span class="char-count" id="charCount">0/4000</span>
+                        <span class="hint-sep">·</span>
+                        <span class="keyboard-hint">Enter 发送，Shift + Enter 换行</span>
+                    </span>
+                    <button class="send-button" id="sendButton" type="submit" aria-label="发送问题" disabled>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M12 19V5M6 11l6-6 6 6"/>
+                        </svg>
+                        <span class="send-spinner" aria-hidden="true"></span>
+                    </button>
+                </div>
+            </form>
+            <p class="disclaimer">回答由本地模型生成，仅供学习参考，请核对关键结论。</p>
+        </footer>
+    </main>
+</div>
+
+<div class="modal-backdrop" id="teacherModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="teacherModalTitle" aria-describedby="teacherModalDesc">
+        <button class="modal-close" id="modalClose" type="button" aria-label="关闭教师模式验证窗口">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18"/>
+            </svg>
+        </button>
+        <div class="modal-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="10" width="16" height="11" rx="3"/>
+                <path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+                <circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none"/>
+                <path d="M12 16.7v1.8"/>
+            </svg>
+        </div>
+        <p class="modal-eyebrow">TEACHER ACCESS</p>
+        <h2 id="teacherModalTitle">开启教师模式</h2>
+        <p class="modal-desc" id="teacherModalDesc">教师模式可以提问九科以外的任何问题，请输入教师密码。</p>
+        <form id="teacherLoginForm" novalidate>
+            <label for="teacherPassword">教师密码</label>
+            <div class="password-field">
+                <input id="teacherPassword" name="teacherPassword" type="password" autocomplete="off" maxlength="128" placeholder="请输入教师密码" aria-describedby="teacherError">
+                <button class="password-toggle" id="togglePassword" type="button" aria-label="显示密码">显示</button>
+            </div>
+            <p class="form-error" id="teacherError" role="alert" aria-live="assertive"></p>
+            <div class="modal-actions">
+                <button class="button button-ghost" id="modalCancel" type="button">取消</button>
+                <button class="button button-primary" id="teacherSubmit" type="submit">验证并开启</button>
+            </div>
+        </form>
+        <p class="modal-note">初始密码由服务端配置，默认 <strong>8888</strong>。开启后仅在当前页面会话内有效，退出或关闭教师模式即恢复九科限制。</p>
+    </div>
+</div>
+
+<div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
+
+<noscript>
+    <div class="noscript-warning">九科智问需要启用 JavaScript 才能提供对话服务。</div>
+</noscript>
+</body>
+</html>
