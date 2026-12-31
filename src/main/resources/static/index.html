@@ -191,14 +191,45 @@
                             </div>
                         </div>
                     </div>
-                    <button class="composer-attach" id="imageButton" type="button" aria-label="拍照或上传题目图片" title="拍照或上传题目图片">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1.1-1.7h6.4L16.3 6h1.2A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z"/>
-                            <circle cx="12" cy="13" r="3.3"/>
-                        </svg>
-                        <span class="composer-attach-label">传题</span>
-                    </button>
-                    <input class="visually-hidden" id="imageInput" type="file" accept="image/*" tabindex="-1" aria-hidden="true">
+                    <div class="composer-attach-wrap">
+                        <button class="composer-attach" id="imageButton" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="photoMenu" aria-label="选择题目图片来源：拍照传题或上传图片" title="传题：拍照或选择图片">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1.1-1.7h6.4L16.3 6h1.2A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z"/>
+                                <circle cx="12" cy="13" r="3.3"/>
+                            </svg>
+                            <span class="composer-attach-label">传题</span>
+                        </button>
+                        <div class="photo-menu" id="photoMenu" role="menu" aria-label="选择题目图片来源" hidden>
+                            <button class="photo-menu-item" id="photoCameraButton" type="button" role="menuitem" data-photo-source="camera">
+                                <span class="photo-menu-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1.1-1.7h6.4L16.3 6h1.2A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z"/>
+                                        <circle cx="12" cy="13" r="3.3"/>
+                                    </svg>
+                                </span>
+                                <span class="photo-menu-copy">
+                                    <strong>拍照传题</strong>
+                                    <small>调用后置摄像头拍下题目</small>
+                                </span>
+                            </button>
+                            <button class="photo-menu-item" id="photoUploadButton" type="button" role="menuitem" data-photo-source="upload">
+                                <span class="photo-menu-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="3.5" y="5" width="17" height="14" rx="2.5"/>
+                                        <path d="M4 16l4.2-4 3.3 3 2.3-2.2L20 18"/>
+                                        <circle cx="9" cy="9.2" r="1.2"/>
+                                    </svg>
+                                </span>
+                                <span class="photo-menu-copy">
+                                    <strong>从相册或文件选择</strong>
+                                    <small>选择已有的题目图片</small>
+                                </span>
+                            </button>
+                            <p class="photo-menu-note">支持 JPG / PNG / WebP · 自动压缩 · 源文件不超过 25MB</p>
+                        </div>
+                        <input class="visually-hidden" id="imageInput" type="file" accept="image/*" tabindex="-1" aria-hidden="true">
+                        <input class="visually-hidden" id="cameraInput" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+                    </div>
                     <span class="composer-hints">
                         <span class="char-count" id="charCount">0/4000</span>
                         <span class="hint-sep">·</span>
@@ -212,7 +243,7 @@
                     </button>
                 </div>
             </form>
-            <p class="disclaimer" id="disclaimerText">支持文字或拍照上传题目 · 回答由 AI 模型生成，仅供学习参考，请核对关键结论。</p>
+            <p class="disclaimer" id="disclaimerText">支持文字、拍照或上传题目图片 · 回答由 AI 模型生成，仅供学习参考，请核对关键结论。</p>
         </footer>
     </main>
 </div>

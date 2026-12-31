@@ -27,6 +27,7 @@
         modelAvailable: null,
         moduleMenuOpen: false,
         moduleMenuSubjectId: null,
+        photoMenuOpen: false,
         historyId: null,
         attachment: null,
         attachmentBusy: false,
@@ -88,6 +89,10 @@
         attachmentRemove: $('attachmentRemove'),
         imageButton: $('imageButton'),
         imageInput: $('imageInput'),
+        cameraInput: $('cameraInput'),
+        photoMenu: $('photoMenu'),
+        photoCameraButton: $('photoCameraButton'),
+        photoUploadButton: $('photoUploadButton'),
         composerModule: $('composerModule'),
         composerModuleText: $('composerModuleText'),
         composerModuleMenu: $('composerModuleMenu'),
@@ -159,8 +164,12 @@
         els.historySearch.addEventListener('input', onHistorySearchInput);
         els.historyList.addEventListener('click', onHistoryListClick);
         els.historyClear.addEventListener('click', onHistoryClearClick);
-        els.imageButton.addEventListener('click', () => els.imageInput.click());
+        els.imageButton.addEventListener('click', onImageButtonClick);
         els.imageInput.addEventListener('change', onImageInputChange);
+        els.cameraInput.addEventListener('change', onCameraInputChange);
+        els.photoMenu.addEventListener('click', onPhotoMenuClick);
+        els.photoMenu.addEventListener('keydown', onPhotoMenuKeydown);
+        els.photoMenu.addEventListener('focusout', onPhotoMenuFocusOut);
         els.attachmentRemove.addEventListener('click', removeAttachmentAndFocus);
         els.imageLightboxClose.addEventListener('click', () => closeImageLightbox());
         els.imageLightbox.addEventListener('click', onImageLightboxClick);
@@ -255,12 +264,13 @@
         els.imageButton.hidden = !hasImages;
         els.historyButton.hidden = !hasHistory;
         els.disclaimerText.textContent = hasImages
-            ? '支持文字或拍照上传题目 · 回答由 AI 模型生成，仅供学习参考，请核对关键结论。'
+            ? '支持文字、拍照或上传题目图片 · 回答由 AI 模型生成，仅供学习参考，请核对关键结论。'
             : '回答由 AI 模型生成，仅供学习参考，请核对关键结论。';
         if (!hasImages) {
             state.attachment = null;
             state.attachmentBusy = false;
             els.imageInput.value = '';
+            els.cameraInput.value = '';
             renderAttachmentPreview();
         }
         updateSendState();
@@ -454,6 +464,9 @@
         if (!state.ready || state.teacherMode || state.isSending) {
             return;
         }
+        if (state.photoMenuOpen) {
+            closePhotoMenu(false);
+        }
         state.moduleMenuOpen = true;
         state.moduleMenuSubjectId = state.activeSubjectId;
         els.composerModuleMenu.hidden = false;
@@ -486,7 +499,138 @@
         }
     }
 
+    // ================================ 传题来源：拍照 / 相册或文件 ================================
+
+    function photoMenuWrap() {
+        return els.imageButton.closest('.composer-attach-wrap');
+    }
+
+    function onImageButtonClick(event) {
+        event.stopPropagation();
+        if (!state.features.images || !state.ready || state.isSending || state.attachmentBusy) {
+            return;
+        }
+        if (state.photoMenuOpen) {
+            closePhotoMenu(true);
+        } else {
+            openPhotoMenu();
+        }
+    }
+
+    function openPhotoMenu() {
+        if (!state.features.images || !state.ready || state.isSending || state.attachmentBusy) {
+            return;
+        }
+        if (state.moduleMenuOpen) {
+            closeModuleMenu(false);
+        }
+        state.photoMenuOpen = true;
+        els.photoMenu.hidden = false;
+        // Keep the upward popover inside the viewport on narrow phones even though the attach
+        // button sits after the module chip rather than at the left edge.
+        const wrapRect = els.imageButton.getBoundingClientRect();
+        const menuWidth = els.photoMenu.offsetWidth;
+        const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+        const clampedLeft = Math.max(12, Math.min(wrapRect.left, viewportWidth - menuWidth - 12));
+        els.photoMenu.style.left = `${Math.round(clampedLeft - wrapRect.left)}px`;
+        els.imageButton.setAttribute('aria-expanded', 'true');
+        window.requestAnimationFrame(() => {
+            if (state.photoMenuOpen) {
+                els.photoCameraButton.focus({ preventScroll: true });
+            }
+        });
+    }
+
+    function closePhotoMenu(returnFocus) {
+        if (!state.photoMenuOpen) {
+            return;
+        }
+        state.photoMenuOpen = false;
+        els.photoMenu.hidden = true;
+        els.imageButton.setAttribute('aria-expanded', 'false');
+        if (returnFocus && !els.imageButton.disabled && !els.imageButton.hidden && state.ready) {
+            els.imageButton.focus({ preventScroll: true });
+        }
+    }
+
+    function choosePhotoSource(source) {
+        if (!state.features.images || !state.ready || state.isSending || state.attachmentBusy) {
+            closePhotoMenu(false);
+            return;
+        }
+        // Keep the native picker/back-camera call in the same user gesture as the menu click.
+        closePhotoMenu(true);
+        (source === 'camera' ? els.cameraInput : els.imageInput).click();
+    }
+
+    function onPhotoMenuClick(event) {
+        if (!(event.target instanceof Element)) {
+            return;
+        }
+        const item = event.target.closest('[data-photo-source]');
+        if (!item || !els.photoMenu.contains(item)) {
+            return;
+        }
+        event.stopPropagation();
+        choosePhotoSource(item.dataset.photoSource);
+    }
+
+    function onPhotoMenuKeydown(event) {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closePhotoMenu(true);
+            return;
+        }
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') {
+            return;
+        }
+        const items = Array.from(els.photoMenu.querySelectorAll('[data-photo-source]'));
+        if (!items.length) {
+            return;
+        }
+        event.preventDefault();
+        const current = items.indexOf(document.activeElement);
+        let next;
+        if (event.key === 'Home') {
+            next = 0;
+        } else if (event.key === 'End') {
+            next = items.length - 1;
+        } else if (event.key === 'ArrowUp') {
+            next = (current - 1 + items.length) % items.length;
+        } else {
+            next = (current + 1) % items.length;
+        }
+        items[next].focus({ preventScroll: true });
+    }
+
+    function onPhotoMenuFocusOut(event) {
+        if (!state.photoMenuOpen) {
+            return;
+        }
+        // Ignore focus moving between items inside the menu; only close when focus left the wrapper.
+        const next = event.relatedTarget;
+        if (next instanceof Node && photoMenuWrap()?.contains(next)) {
+            return;
+        }
+        window.setTimeout(() => {
+            if (state.photoMenuOpen) {
+                const wrap = photoMenuWrap();
+                if (wrap && !wrap.contains(document.activeElement)) {
+                    closePhotoMenu(false);
+                }
+            }
+        }, 0);
+    }
+
     function onDocumentClick(event) {
+        if (state.photoMenuOpen) {
+            const photoWrap = photoMenuWrap();
+            const photoPath = typeof event.composedPath === 'function' ? event.composedPath() : [];
+            if (!photoWrap || (!photoPath.includes(photoWrap) && !(event.target instanceof Node && photoWrap.contains(event.target)))) {
+                closePhotoMenu(false);
+            }
+        }
         if (!state.moduleMenuOpen) {
             return;
         }
@@ -1339,8 +1483,11 @@
         els.historyButton.hidden = !state.features.history;
         els.imageButton.hidden = !state.features.images;
         els.imageButton.disabled = !state.features.images || !state.ready || state.isSending || state.attachmentBusy;
-        els.imageButton.title = state.teacherMode ? '拍照或上传图片（教师模式）' : '拍照或上传题目图片';
-        els.imageButton.setAttribute('aria-label', state.teacherMode ? '拍照或上传图片，教师模式' : '拍照或上传题目图片');
+        els.imageButton.title = state.teacherMode ? '传题：拍照或选择图片（教师模式）' : '传题：拍照或选择图片';
+        els.imageButton.setAttribute('aria-label', state.teacherMode ? '选择题目图片来源：拍照传题或上传图片，教师模式' : '选择题目图片来源：拍照传题或上传图片');
+        if (!state.features.images || !state.ready || state.isSending || state.attachmentBusy) {
+            closePhotoMenu(false);
+        }
         els.attachmentRemove.disabled = state.isSending || state.attachmentBusy;
         updateHistoryButtonHint();
         if (!canSwitchModule && state.moduleMenuOpen) {
@@ -1639,6 +1786,7 @@
         els.messageInput.value = '';
         state.attachment = null;
         els.imageInput.value = '';
+        els.cameraInput.value = '';
         renderAttachmentPreview();
         adjustTextarea();
         updateCharCount();
@@ -1960,6 +2108,7 @@
             state.attachment = null;
             state.attachmentBusy = false;
             els.imageInput.value = '';
+            els.cameraInput.value = '';
             if (state.historyOpen) {
                 closeHistoryDrawer(false);
             }
@@ -1991,6 +2140,7 @@
         state.attachment = null;
         state.attachmentBusy = false;
         els.imageInput.value = '';
+        els.cameraInput.value = '';
         els.messageInput.value = '';
         adjustTextarea();
         applyModeUI();
@@ -2081,6 +2231,11 @@
             if (state.historyOpen) {
                 event.preventDefault();
                 closeHistoryDrawer(true);
+                return;
+            }
+            if (state.photoMenuOpen) {
+                event.preventDefault();
+                closePhotoMenu(true);
                 return;
             }
             if (state.moduleMenuOpen) {
@@ -2400,6 +2555,9 @@
             return;
         }
         closeModuleMenu(false);
+        if (state.photoMenuOpen) {
+            closePhotoMenu(false);
+        }
         if (state.sidebarOpen) {
             setSidebarOpen(false);
         }
@@ -2832,6 +2990,7 @@
         state.attachmentBusy = false;
         attachmentSequence += 1;
         els.imageInput.value = '';
+        els.cameraInput.value = '';
         state.attachment = null;
         els.messageInput.value = '';
         adjustTextarea();
@@ -3072,6 +3231,7 @@
         attachmentSequence += 1;
         state.attachment = null;
         els.imageInput.value = '';
+        els.cameraInput.value = '';
         renderAttachmentPreview();
     }
 
@@ -3084,12 +3244,20 @@
         els.messageInput.focus();
     }
 
-    function onImageInputChange() {
-        const file = els.imageInput.files && els.imageInput.files[0];
-        els.imageInput.value = '';
+    function consumeImagePickerInput(input) {
+        const file = input.files && input.files[0];
+        input.value = '';
         if (file) {
             acceptImageFile(file);
         }
+    }
+
+    function onImageInputChange() {
+        consumeImagePickerInput(els.imageInput);
+    }
+
+    function onCameraInputChange() {
+        consumeImagePickerInput(els.cameraInput);
     }
 
     function loadImageFromFile(file) {
@@ -3198,8 +3366,8 @@
             toast('请等待当前回答完成后再更换图片。', 'info');
             return;
         }
-        if (!file || !file.type || !file.type.startsWith('image/')) {
-            toast('请选择图片文件（支持 JPG、PNG、WebP）。', 'error');
+        if (!file || (file.type && !file.type.startsWith('image/'))) {
+            toast('请选择图片文件（支持 JPG、PNG、WebP，或使用拍照传题）。', 'error');
             return;
         }
         const requestId = ++attachmentSequence;

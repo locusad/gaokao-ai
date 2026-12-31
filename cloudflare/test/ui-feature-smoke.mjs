@@ -4,7 +4,9 @@
  * 该脚本在全新的无头 Edge 浏览器配置中运行：用 IndexedDB 写入 5 条测试夹具历史，
  * 验证分组、搜索、二次确认删除、清空、恢复含图片会话、KaTeX 排版、手机布局、
  * v1.4：教师模式记录写入本机历史、教师模式下可查看/恢复教师记录；正常模式只能看到锁定的教师记录；
- * 打开历史抽屉时隐藏“记录”数量角标，关闭后恢复；附件状态切换。不会改动真实用户浏览器里的历史记录。
+ * 打开历史抽屉时隐藏“记录”数量角标，关闭后恢复；附件状态切换。
+ * v1.5：传题来源菜单（拍照传题使用 capture=environment 的后置摄像头 input / 相册或文件），
+ * 键盘导航与 Esc/焦点归还，真实手机视口菜单不溢出并生成截图。不会改动真实用户浏览器里的历史记录。
  *
  * 用法（在仓库根目录，Node.js 24+，另需 playwright-core 与本机 Edge/Chrome）：
  *   TEACHER_PASSWORD=... PLAYWRIGHT_CORE_PATH=C:/path/to/playwright-core \
@@ -155,6 +157,74 @@ await page.locator('#imageInput').setInputFiles({ name: 'note.txt', mimeType: 't
 await page.waitForSelector('.toast.error', { timeout: 5000 });
 assert((await page.locator('.toast.error').last().innerText()).includes('请选择图片文件'), '选择非图片文件时给出明确错误提示且不生成预览');
 assert(await page.locator('#composerAttachment').isHidden(), '非法文件不会进入待发送附件区');
+
+// v1.5: 传题来源菜单 — camera capture input and gallery/file input are separate, accessible choices.
+await page.locator('#imageButton').click();
+await page.waitForSelector('#photoMenu:not([hidden])', { timeout: 4000 });
+await page.waitForFunction(() => document.activeElement?.id === 'photoCameraButton', { timeout: 3000 });
+const photoSourceMenu = await page.evaluate(() => {
+    const camera = document.getElementById('cameraInput');
+    const menu = document.getElementById('photoMenu');
+    const rect = menu.getBoundingClientRect();
+    return {
+        expanded: document.getElementById('imageButton').getAttribute('aria-expanded'),
+        cameraCapture: camera.getAttribute('capture'),
+        cameraAccept: camera.getAttribute('accept'),
+        cameraInputId: camera.id,
+        cameraText: document.getElementById('photoCameraButton').innerText,
+        uploadText: document.getElementById('photoUploadButton').innerText,
+        items: [...menu.querySelectorAll('[role="menuitem"]')].map((el) => el.dataset.photoSource),
+        focused: document.activeElement?.id,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+    };
+});
+assert(photoSourceMenu.expanded === 'true' && photoSourceMenu.items.join(',') === 'camera,upload', '点击传题打开来源菜单：拍照传题 / 从相册或文件选择');
+assert(photoSourceMenu.focused === 'photoCameraButton' && photoSourceMenu.cameraText.includes('拍照传题') && photoSourceMenu.cameraText.includes('后置摄像头') && photoSourceMenu.uploadText.includes('相册或文件'), '来源菜单首项聚焦拍照传题并说明后置摄像头，次项为相册/文件');
+assert(photoSourceMenu.cameraCapture === 'environment' && photoSourceMenu.cameraAccept === 'image/*' && photoSourceMenu.cameraInputId === 'cameraInput', '拍照传题使用独立的 image/* input 并带 capture=environment（后置摄像头）');
+assert(photoSourceMenu.rect.left >= 0 && photoSourceMenu.rect.right <= photoSourceMenu.innerWidth + 1 && photoSourceMenu.scrollWidth <= photoSourceMenu.innerWidth + 1, '桌面传题来源菜单完整位于视口内且无横向溢出');
+
+await page.keyboard.press('ArrowDown');
+await page.waitForFunction(() => document.activeElement?.id === 'photoUploadButton', { timeout: 2000 });
+await page.keyboard.press('ArrowUp');
+await page.waitForFunction(() => document.activeElement?.id === 'photoCameraButton', { timeout: 2000 });
+await page.keyboard.press('Escape');
+await page.waitForFunction(() => document.getElementById('photoMenu').hidden === true && document.getElementById('imageButton').getAttribute('aria-expanded') === 'false' && document.activeElement?.id === 'imageButton', { timeout: 3000 });
+assert(true, '来源菜单支持 ArrowUp/ArrowDown 导航，Esc 关闭并归还焦点、复位 aria-expanded');
+
+// Choosing "从相册或文件选择" opens the gallery/file input (no capture attr) and uses the same image pipeline.
+await page.locator('#imageButton').click();
+await page.waitForSelector('#photoMenu:not([hidden])', { timeout: 4000 });
+const [uploadChooser] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 5000 }),
+    page.locator('#photoUploadButton').click(),
+]);
+const uploadChooserInfo = await uploadChooser.element().evaluate((el) => ({ id: el.id, capture: el.getAttribute('capture'), accept: el.getAttribute('accept') }));
+assert(uploadChooserInfo.id === 'imageInput' && uploadChooserInfo.capture === null && uploadChooserInfo.accept === 'image/*', '相册/文件项调用不带 capture 的普通图片选择器（保留相册与文件夹路径）');
+await uploadChooser.setFiles(imagePath);
+await page.waitForSelector('#composerAttachment:not([hidden])', { timeout: 10000 });
+const uploadPreview = await page.evaluate(() => ({ status: document.getElementById('attachmentStatus').innerText, src: document.getElementById('attachmentImage').getAttribute('src') || '' }));
+assert(uploadPreview.src.startsWith('data:image/jpeg;base64,') && uploadPreview.status.includes('先识别题目'), '相册/文件选择的图片经压缩后进入附件预览并提示先识别题目');
+await page.locator('#attachmentRemove').click();
+await page.waitForFunction(() => document.getElementById('composerAttachment').hidden === true, { timeout: 3000 });
+
+// Choosing "拍照传题" calls the rear-camera input; in headless Edge it is a file chooser carrying capture=environment,
+// then feeds the picked camera file into the same compression/preview pipeline.
+await page.locator('#imageButton').click();
+await page.waitForSelector('#photoMenu:not([hidden])', { timeout: 4000 });
+const [cameraChooser] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 5000 }),
+    page.locator('#photoCameraButton').click(),
+]);
+const cameraChooserInfo = await cameraChooser.element().evaluate((el) => ({ id: el.id, capture: el.getAttribute('capture'), accept: el.getAttribute('accept') }));
+assert(cameraChooserInfo.id === 'cameraInput' && cameraChooserInfo.capture === 'environment' && cameraChooserInfo.accept === 'image/*', '点击拍照传题直接调用摄像头选择 input（capture=environment，不经过相册 input）');
+await cameraChooser.setFiles(imagePath);
+await page.waitForSelector('#composerAttachment:not([hidden])', { timeout: 10000 });
+const cameraPreview = await page.evaluate(() => ({ status: document.getElementById('attachmentStatus').innerText, src: document.getElementById('attachmentImage').getAttribute('src') || '', menuHidden: document.getElementById('photoMenu').hidden }));
+assert(cameraPreview.src.startsWith('data:image/jpeg;base64,') && cameraPreview.status.includes('先识别题目') && cameraPreview.menuHidden, '拍照文件进入同一套压缩/预览流程并自动收起来源菜单');
+await page.locator('#attachmentRemove').click();
+await page.waitForFunction(() => document.getElementById('composerAttachment').hidden === true, { timeout: 3000 });
 
 await seed(page, fixtures());
 await page.reload({ waitUntil: 'domcontentloaded' });
@@ -455,6 +525,28 @@ assert(mobileLightbox.focus === 'imageLightboxClose', '手机大图打开后焦�
 await mobile.screenshot({ path: path.join(os.tmpdir(), 'gaokao-mobile-lightbox.png') });
 await mobile.locator('#imageLightboxClose').click();
 await mobile.waitForFunction(() => document.getElementById('imageLightbox').hidden === true, { timeout: 3000 });
+
+// v1.5: mobile photo-source menu stays in the 390×844 viewport, with camera capture available.
+await mobile.locator('#imageButton').click();
+await mobile.waitForSelector('#photoMenu:not([hidden])', { timeout: 4000 });
+await mobile.waitForTimeout(150);
+const mobilePhoto = await mobile.evaluate(() => {
+    const rect = document.getElementById('photoMenu').getBoundingClientRect();
+    const camera = document.getElementById('cameraInput');
+    return {
+        left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom,
+        viewportW: window.innerWidth, viewportH: window.innerHeight,
+        scrollWidth: document.documentElement.scrollWidth,
+        cameraCapture: camera.getAttribute('capture'),
+        items: [...document.querySelectorAll('#photoMenu [role="menuitem"]')].map((el) => el.innerText),
+    };
+});
+assert(mobilePhoto.left >= 0 && mobilePhoto.right <= mobilePhoto.viewportW + 1 && mobilePhoto.top >= 0 && mobilePhoto.bottom <= mobilePhoto.viewportH + 1 && mobilePhoto.scrollWidth <= mobilePhoto.viewportW + 1, '手机来源菜单向上弹出且完整位于 390×844 视口内，无横向溢出');
+assert(mobilePhoto.cameraCapture === 'environment' && mobilePhoto.items.length === 2 && mobilePhoto.items[0].includes('拍照传题') && mobilePhoto.items[1].includes('相册或文件'), '手机端拍照传题入口与相册/文件入口均可见，后置摄像头 capture 生效');
+await mobile.screenshot({ path: screenshots + '/cloudflare-photo-menu-mobile.png' });
+await mobile.keyboard.press('Escape');
+await mobile.waitForFunction(() => document.getElementById('photoMenu').hidden === true && document.activeElement?.id === 'imageButton', { timeout: 3000 });
+assert(true, '手机端来源菜单 Esc 关闭并归还焦点');
 
 // Mobile attachment preview + module switcher visuals.
 await mobile.locator('#imageInput').setInputFiles(imagePath);
