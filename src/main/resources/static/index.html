@@ -209,7 +209,7 @@
                                 </span>
                                 <span class="photo-menu-copy">
                                     <strong>拍照传题</strong>
-                                    <small>调用后置摄像头拍下题目</small>
+                                    <small>打开摄像头拍下题目</small>
                                 </span>
                             </button>
                             <button class="photo-menu-item" id="photoUploadButton" type="button" role="menuitem" data-photo-source="upload">
@@ -332,6 +332,40 @@
         </form>
         <p class="modal-note">教师密码由服务端安全配置，不提供默认密码。开启后仅在当前页面会话内有效，退出或关闭教师模式即恢复九科限制。</p>
     </div>
+</div>
+
+<div class="camera-modal-backdrop" id="cameraModal" hidden>
+    <section class="camera-capture-panel" id="cameraCapturePanel" role="dialog" aria-modal="true" aria-labelledby="cameraModalTitle" aria-describedby="cameraModalDesc">
+        <button class="camera-modal-close" id="cameraModalClose" type="button" aria-label="关闭摄像头">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18"/>
+            </svg>
+        </button>
+        <div class="camera-capture-head">
+            <p class="camera-capture-eyebrow">PHOTO QUESTION</p>
+            <h2 id="cameraModalTitle">拍照传题</h2>
+            <p class="camera-capture-desc" id="cameraModalDesc">把题目放进取景框，调整好角度和光线后按下“拍摄并识题”。画面只在本机预览。</p>
+        </div>
+        <div class="camera-capture-stage" id="cameraStage">
+            <video class="camera-capture-video" id="cameraPreview" autoplay playsinline muted aria-label="电脑摄像头实时取景画面"></video>
+            <div class="camera-capture-loading" id="cameraLoading" role="status">
+                <span class="camera-capture-spinner" aria-hidden="true"></span>
+                <span>正在打开摄像头…</span>
+            </div>
+            <span class="camera-capture-badge" aria-hidden="true">实时取景</span>
+        </div>
+        <div class="camera-capture-actions">
+            <button class="button button-ghost" id="cameraCancel" type="button">取消</button>
+            <button class="camera-shutter" id="cameraShutter" type="button" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1.1-1.7h6.4L16.3 6h1.2A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z"/>
+                    <circle cx="12" cy="13" r="3.3"/>
+                </svg>
+                <span>拍摄并识题</span>
+            </button>
+        </div>
+        <p class="camera-capture-note">需要浏览器摄像头权限；如未检测到摄像头或未授权，会提示错误，图片仍可改从“相册或文件选择”。</p>
+    </section>
 </div>
 
 <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>

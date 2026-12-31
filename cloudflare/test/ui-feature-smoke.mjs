@@ -5,8 +5,10 @@
  * 验证分组、搜索、二次确认删除、清空、恢复含图片会话、KaTeX 排版、手机布局、
  * v1.4：教师模式记录写入本机历史、教师模式下可查看/恢复教师记录；正常模式只能看到锁定的教师记录；
  * 打开历史抽屉时隐藏“记录”数量角标，关闭后恢复；附件状态切换。
- * v1.5：传题来源菜单（拍照传题使用 capture=environment 的后置摄像头 input / 相册或文件），
- * 键盘导航与 Esc/焦点归还，真实手机视口菜单不溢出并生成截图。不会改动真实用户浏览器里的历史记录。
+ * v1.5：传题来源菜单（手机拍照使用 capture=environment 的后置摄像头 input / 相册或文件），
+ * 键盘导航与 Esc/焦点归还，真实手机视口菜单不溢出并生成截图。
+ * v1.6：电脑端点击拍照传题使用网页内摄像头预览（getUserMedia + video + 拍摄 canvas → JPEG），
+ * 验证假摄像头取景、拍摄并识题进入压缩预览、取消/Esc 停止轨道、权限拒绝 Toast、手机 UA 仍走原生后置摄像头 input。不会改动真实用户浏览器里的历史记录。
  *
  * 用法（在仓库根目录，Node.js 24+，另需 playwright-core 与本机 Edge/Chrome）：
  *   TEACHER_PASSWORD=... PLAYWRIGHT_CORE_PATH=C:/path/to/playwright-core \
@@ -129,6 +131,8 @@ async function readDb(page) {
 const browser = await chromium.launch({
     executablePath: edgePath,
     headless: true,
+    // Headless Edge has no physical webcam: Chromium's fake video device supplies a deterministic stream.
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
 });
 const errors = [];
 const watch = (page, label) => {
@@ -138,7 +142,7 @@ const watch = (page, label) => {
 const waitReady = (page) => page.waitForFunction(() => (document.getElementById('modelStatus')?.textContent || '').includes('就绪'), { timeout: 40000 });
 
 // ============================== Desktop UI, search, delete, switcher, teacher ==============================
-const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN' });
+const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: 'zh-CN', permissions: ['camera'] });
 const page = await context.newPage();
 watch(page, 'desktop-ui');
 await page.goto(base, { waitUntil: 'domcontentloaded' });
@@ -181,7 +185,7 @@ const photoSourceMenu = await page.evaluate(() => {
     };
 });
 assert(photoSourceMenu.expanded === 'true' && photoSourceMenu.items.join(',') === 'camera,upload', '点击传题打开来源菜单：拍照传题 / 从相册或文件选择');
-assert(photoSourceMenu.focused === 'photoCameraButton' && photoSourceMenu.cameraText.includes('拍照传题') && photoSourceMenu.cameraText.includes('后置摄像头') && photoSourceMenu.uploadText.includes('相册或文件'), '来源菜单首项聚焦拍照传题并说明后置摄像头，次项为相册/文件');
+assert(photoSourceMenu.focused === 'photoCameraButton' && photoSourceMenu.cameraText.includes('拍照传题') && photoSourceMenu.cameraText.includes('打开摄像头') && photoSourceMenu.uploadText.includes('相册或文件'), '来源菜单首项聚焦拍照传题并说明打开摄像头，次项为相册/文件');
 assert(photoSourceMenu.cameraCapture === 'environment' && photoSourceMenu.cameraAccept === 'image/*' && photoSourceMenu.cameraInputId === 'cameraInput', '拍照传题使用独立的 image/* input 并带 capture=environment（后置摄像头）');
 assert(photoSourceMenu.rect.left >= 0 && photoSourceMenu.rect.right <= photoSourceMenu.innerWidth + 1 && photoSourceMenu.scrollWidth <= photoSourceMenu.innerWidth + 1, '桌面传题来源菜单完整位于视口内且无横向溢出');
 
@@ -209,22 +213,106 @@ assert(uploadPreview.src.startsWith('data:image/jpeg;base64,') && uploadPreview.
 await page.locator('#attachmentRemove').click();
 await page.waitForFunction(() => document.getElementById('composerAttachment').hidden === true, { timeout: 3000 });
 
-// Choosing "拍照传题" calls the rear-camera input; in headless Edge it is a file chooser carrying capture=environment,
-// then feeds the picked camera file into the same compression/preview pipeline.
+// v1.6: On desktop/laptop, "拍照传题" opens the in-page webcam dialog via getUserMedia (no file chooser).
+await page.evaluate(() => {
+    window.__cameraTestStreams = [];
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    window.__cameraTestOriginalGetUserMedia = navigator.mediaDevices.getUserMedia;
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+        const stream = await original(constraints);
+        window.__cameraTestStreams.push(stream);
+        return stream;
+    };
+});
 await page.locator('#imageButton').click();
 await page.waitForSelector('#photoMenu:not([hidden])', { timeout: 4000 });
-const [cameraChooser] = await Promise.all([
-    page.waitForEvent('filechooser', { timeout: 5000 }),
-    page.locator('#photoCameraButton').click(),
-]);
-const cameraChooserInfo = await cameraChooser.element().evaluate((el) => ({ id: el.id, capture: el.getAttribute('capture'), accept: el.getAttribute('accept') }));
-assert(cameraChooserInfo.id === 'cameraInput' && cameraChooserInfo.capture === 'environment' && cameraChooserInfo.accept === 'image/*', '点击拍照传题直接调用摄像头选择 input（capture=environment，不经过相册 input）');
-await cameraChooser.setFiles(imagePath);
-await page.waitForSelector('#composerAttachment:not([hidden])', { timeout: 10000 });
-const cameraPreview = await page.evaluate(() => ({ status: document.getElementById('attachmentStatus').innerText, src: document.getElementById('attachmentImage').getAttribute('src') || '', menuHidden: document.getElementById('photoMenu').hidden }));
-assert(cameraPreview.src.startsWith('data:image/jpeg;base64,') && cameraPreview.status.includes('先识别题目') && cameraPreview.menuHidden, '拍照文件进入同一套压缩/预览流程并自动收起来源菜单');
+await page.locator('#photoCameraButton').click();
+await page.waitForSelector('#cameraModal:not([hidden])', { timeout: 4000 });
+await page.waitForFunction(() => {
+    const video = document.getElementById('cameraPreview');
+    return !document.getElementById('cameraShutter').disabled && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0
+        && document.getElementById('cameraLoading').hidden === true;
+}, { timeout: 10000 });
+const webcamView = await page.evaluate(() => {
+    const modal = document.getElementById('cameraModal');
+    const video = document.getElementById('cameraPreview');
+    const panel = document.getElementById('cameraCapturePanel');
+    const stage = document.getElementById('cameraStage').getBoundingClientRect();
+    const streams = window.__cameraTestStreams || [];
+    return {
+        modalVisible: !modal.hidden,
+        panelRole: panel.getAttribute('role'),
+        ariaModal: panel.getAttribute('aria-modal'),
+        videoWidth: video.videoWidth,
+        videoHeight: video.videoHeight,
+        paused: video.paused,
+        hasStream: Boolean(video.srcObject),
+        liveTracks: streams.flatMap((s) => s.getVideoTracks()).filter((t) => t.readyState === 'live').length,
+        shutterEnabled: !document.getElementById('cameraShutter').disabled,
+        focused: document.activeElement?.id,
+        loadingHidden: document.getElementById('cameraLoading').hidden,
+        menuHidden: document.getElementById('photoMenu').hidden,
+        stage: { left: stage.left, right: stage.right, top: stage.top, bottom: stage.bottom },
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        scrollWidth: document.documentElement.scrollWidth,
+    };
+});
+assert(webcamView.modalVisible && webcamView.panelRole === 'dialog' && webcamView.ariaModal === 'true' && webcamView.menuHidden, '桌面点击拍照传题打开网页内摄像头对话框并收起来源菜单');
+assert(webcamView.videoWidth > 0 && webcamView.videoHeight > 0 && !webcamView.paused && webcamView.hasStream && webcamView.liveTracks === 1 && webcamView.shutterEnabled && webcamView.loadingHidden, '电脑摄像头通过 getUserMedia 取景：video 正在播放、1 条视频轨道 live、拍摄按钮可用');
+assert(webcamView.stage.left >= 0 && webcamView.stage.right <= webcamView.viewport.width + 1 && webcamView.stage.top >= 0 && webcamView.stage.bottom <= webcamView.viewport.height + 1 && webcamView.scrollWidth <= webcamView.viewport.width + 1, '电脑取景弹窗完整位于视口内且无横向溢出（' + webcamView.videoWidth + '×' + webcamView.videoHeight + ' 假摄像头画面）');
+await page.screenshot({ path: path.join(os.tmpdir(), 'gaokao-webcam-preview.png') });
+
+// Escape closes the camera dialog, stops the MediaStream tracks and returns focus to 传题.
+await page.keyboard.press('Escape');
+await page.waitForFunction(() => document.getElementById('cameraModal').hidden === true && document.activeElement?.id === 'imageButton', { timeout: 4000 });
+const webcamClosed = await page.evaluate(() => ({
+    videoSrcObjectNull: document.getElementById('cameraPreview').srcObject === null,
+    tracksEnded: (window.__cameraTestStreams || []).every((s) => s.getTracks().every((t) => t.readyState === 'ended')),
+    attachmentHidden: document.getElementById('composerAttachment').hidden,
+}));
+assert(webcamClosed.videoSrcObjectNull && webcamClosed.tracksEnded && webcamClosed.attachmentHidden, 'Esc 关闭电脑取景弹窗：停止视频轨道、释放 video.srcObject、不生成附件并归还焦点');
+
+// Reopen the webcam dialog, then press 拍摄并识题: the captured frame enters the same compressed preview pipeline.
+await page.locator('#imageButton').click();
+await page.waitForSelector('#photoMenu:not([hidden])', { timeout: 4000 });
+await page.locator('#photoCameraButton').click();
+await page.waitForFunction(() => !document.getElementById('cameraShutter').disabled && document.getElementById('cameraPreview').videoWidth > 0, { timeout: 10000 });
+await page.locator('#cameraShutter').click();
+await page.waitForFunction(() => document.getElementById('cameraModal').hidden === true && document.getElementById('composerAttachment').hidden === false && (document.getElementById('attachmentStatus').innerText || '').includes('先识别题目'), { timeout: 10000 });
+const webcamCapture = await page.evaluate(() => ({
+    status: document.getElementById('attachmentStatus').innerText,
+    src: document.getElementById('attachmentImage').getAttribute('src') || '',
+    name: document.getElementById('attachmentImage').getAttribute('alt') || '',
+    allTracksEnded: (window.__cameraTestStreams || []).flatMap((s) => s.getTracks()).every((t) => t.readyState === 'ended'),
+    streamCount: (window.__cameraTestStreams || []).length,
+    focused: document.activeElement?.id,
+    modalHidden: document.getElementById('cameraModal').hidden,
+}));
+assert(webcamCapture.src.startsWith('data:image/jpeg;base64,') && webcamCapture.status.includes('先识别题目') && webcamCapture.name.includes('webcam-'), '拍摄并识题：把电脑摄像头当前帧保存为 webcam-*.jpg 并压缩为 JPEG 附件预览、提示先识别题目');
+assert(webcamCapture.streamCount >= 2 && webcamCapture.allTracksEnded && webcamCapture.modalHidden, '拍摄后关闭取景弹窗并停止全部已打开的摄像头轨道（无摄像头被占用泄漏）');
 await page.locator('#attachmentRemove').click();
 await page.waitForFunction(() => document.getElementById('composerAttachment').hidden === true, { timeout: 3000 });
+
+// Permission denied: dialog closes, no attachment is created, and an actionable error toast is shown.
+await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+});
+await page.locator('#imageButton').click();
+await page.waitForSelector('#photoMenu:not([hidden])', { timeout: 4000 });
+await page.locator('#photoCameraButton').click();
+await page.waitForFunction(() => [...document.querySelectorAll('.toast.error')].some((el) => el.innerText.includes('未获得摄像头权限')), { timeout: 5000 });
+const webcamDenied = await page.evaluate(() => ({
+    modalHidden: document.getElementById('cameraModal').hidden,
+    attachmentHidden: document.getElementById('composerAttachment').hidden,
+    error: [...document.querySelectorAll('.toast.error')].map((el) => el.innerText).find((text) => text.includes('未获得摄像头权限')) || '',
+    focused: document.activeElement?.id,
+}));
+assert(webcamDenied.modalHidden && webcamDenied.attachmentHidden && webcamDenied.error.includes('允许本站访问摄像头'), '摄像头权限被拒：关闭取景弹窗、不生成附件、Toast 明确提示允许摄像头或改从相册/文件选择');
+await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = window.__cameraTestOriginalGetUserMedia;
+    delete window.__cameraTestOriginalGetUserMedia;
+    delete window.__cameraTestStreams;
+});
 
 await seed(page, fixtures());
 await page.reload({ waitUntil: 'domcontentloaded' });
@@ -571,5 +659,27 @@ await mobile.keyboard.press('Escape');
 await mobile.waitForFunction(() => document.getElementById('composerModuleMenu').hidden === true, { timeout: 3000 });
 assert(errors.length === 0, '手机端 UI 检查无 pageerror 或 console.error（' + errors.length + ' 条）');
 await mobileContext.close();
+
+// v1.6: mobile user agent still chooses the native rear-camera capture input, not the desktop webcam dialog.
+const nativeCameraContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    locale: 'zh-CN',
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+    isMobile: true,
+    hasTouch: true,
+});
+const nativePhone = await nativeCameraContext.newPage();
+watch(nativePhone, 'native-phone-camera');
+await nativePhone.goto(base, { waitUntil: 'domcontentloaded' });
+await waitReady(nativePhone);
+await nativePhone.locator('#imageButton').click();
+await nativePhone.waitForSelector('#photoMenu:not([hidden])', { timeout: 4000 });
+const [nativeCameraChooser] = await Promise.all([
+    nativePhone.waitForEvent('filechooser', { timeout: 5000 }),
+    nativePhone.locator('#photoCameraButton').click(),
+]);
+const nativeCameraInfo = await nativeCameraChooser.element().evaluate((el) => ({ id: el.id, capture: el.getAttribute('capture'), accept: el.getAttribute('accept') }));
+assert(nativeCameraInfo.id === 'cameraInput' && nativeCameraInfo.capture === 'environment' && nativeCameraInfo.accept === 'image/*' && await nativePhone.locator('#cameraModal').isHidden(), '手机 UA 点击拍照传题仍走原生 capture=environment 后置摄像头 input（不打开电脑取景弹窗）');
+await nativeCameraContext.close();
 await browser.close();
 console.log('ALL UI/CRUD/MOBILE CHECKS PASSED', checks.length);

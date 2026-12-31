@@ -42,16 +42,25 @@
 
 ![v1.4 教师模式记录抽屉：真实教师回答已写入本机历史，金色“教师模式 · 自由问答”标签，角标隐藏](../docs/screenshots/cloudflare-teacher-history.png)
 
-### v1.5 已上线：拍照传题
+### v1.5 已上线：拍照传题（手机原生路径）
 
 - **来源菜单**：点输入区“传题”弹出向上浮层 `#photoMenu`（`role="menu"`），提供两项：
-  - **拍照传题**（首项，`#photoCameraButton`）：调用独立 `#cameraInput`，`type="file" accept="image/*" capture="environment"`。支持 HTML Media Capture 的手机浏览器会请求系统相机/后置摄像头直接拍题；桌面浏览器忽略 `capture` 时回退系统文件选择器。
+  - **拍照传题**（首项，`#photoCameraButton`）：手机/平板调用独立 `#cameraInput`（`type="file" accept="image/*" capture="environment"`），请求系统相机/后置摄像头；**v1.6 起电脑/笔记本改为网页内摄像头取景弹窗，详见下节**。
   - **从相册或文件选择**（`#photoUploadButton`）：调用普通 `#imageInput`（无 `capture`），保留原有相册/文件管理器/文件夹路径。拖拽与粘贴图片入口保持可用。
 - **统一处理**：两项选择文件与拖拽/粘贴都进入同一个 `acceptImageFile → prepareImageAttachment`：源文件 ≤25MB、检查图片类型（相机桥接空 MIME 由后续解码兜底）→ 等比缩放到最长边 ≤1600px、白底 JPEG（q0.84，必要时 q0.70，上传 ≤4MB）→ 附件预览；发送后正常/教师模式继续走原有 OCR→Gate→Vision Answer→Audit 或 OCR→Vision Answer 管线。拍照取消/文件不可解码时不会生成附件并 Toast 提示。
 - **可访问性与小屏**：`aria-haspopup="menu"/aria-expanded/aria-controls`；打开时 rAF 聚焦首项；`ArrowUp/ArrowDown/Home/End` 在两项间移动；Esc、外部点击或焦点离开 wrapper 时关闭，Esc 归还焦点到“传题”；菜单打开时用按钮实际位置与视口宽度夹紧 `left`，手机 390×844 菜单向上完整显示且无横向溢出。重置图片输入时同时清空 `cameraInput/imageInput`，允许重选同一文件。
 - **回归与限制**：UI 夹具回归扩至 **71/71 通过**（新增 12 项：菜单结构/首项聚焦、camera `capture=environment`、相册/文件 input 无 capture、键盘/Esc/焦点、两项各自 filechooser 路径、真实数学题图经相册与拍照项均进入 JPEG 预览、手机菜单在视口内且可关闭）。无头 Edge 只能验证 API 属性/选择器/文件管线，**真实手机硬件相机权限/取消/旋转/HEIC 需实机验证**；`capture` 是标准提示而非所有浏览器强制行为。Worker 仍 23/23、Java 仍 61/61（本功能纯前端，未改 Worker/Java 接口）。
 
 ![v1.5 手机端传题来源菜单：拍照传题 / 从相册或文件选择](../docs/screenshots/cloudflare-photo-menu-mobile.png)
+
+### v1.6 已上线：电脑也支持摄像头
+
+- **网页内取景**：桌面/笔记本点击“传题 → 拍照传题”不再触发普通文件选择器，而是调用 `openCameraCaptureModal()`：`navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })`（仅视频、不请求麦克风；`OverconstrainedError` 回退 `{video:true,audio:false}`）→ `#cameraModal` 取景弹窗（`role=dialog aria-modal=true`）内的 `<video id="cameraPreview" autoplay playsinline muted>` 实时预览 → 就绪后启用“拍摄并识题”（`#cameraShutter`）。
+- **拍摄并识题**：点击快门时按 `videoWidth×videoHeight` 将当前帧绘到离屏 canvas，`canvas.toBlob('image/jpeg', 0.92)` 生成 `webcam-<时间>.jpg`，关闭弹窗并交给 `acceptImageFile → prepareImageAttachment` 与手机/相册/文件完全相同的压缩、预览和上传识题链路；不录制、不上传视频流。
+- **释放摄像头**：取消、关闭按钮、Esc、点击遮罩、拍摄完成或打开失败都会调用 `closeCameraCaptureModal`：`cameraSession++` 防止权限弹窗迟到的流挂载，遍历 `MediaStreamTrack.stop()`、清空 `video.srcObject`、禁用快门、恢复焦点到“传题”。弹窗打开时 Tab 焦点圈闭；`applyModeUI` 在发送/附件处理/能力不可用时也会关闭。
+- **错误与降级**：权限拒绝/安全错误 → Toast“未获得摄像头权限…允许本站访问摄像头后重试，或改从相册或文件选择”；无设备/约束不支持 → “没有检测到可用摄像头…”；被占用/不可读 → “摄像头暂时无法读取…”；其他 → 检查设备与权限。失败均关闭弹窗、不生成附件并可用“从相册或文件选择”。桌面无 `getUserMedia` 时提示改从相册/文件选择。手机/平板 UA 仍走原生 `capture="environment"` 路径（独立 Android UA 上下文测试验证）。
+- **验收**：UI 夹具回归最终 **77/77 通过**（v1.5 为 71；净增 6 项）：无头 Edge + Chromium fake video device（`--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`，桌面上下文 `permissions:['camera']`）验证 `#cameraModal` 打开/ARIA/视口、fake video 1920×1080 正在播放且 1 条 live 轨道、Esc 后 srcObject 清空/所有轨道 ended/焦点归还/无附件、重新打开并点击“拍摄并识题”生成 JPEG dataURL 预览（alt 含 webcam-、状态先识别题目、累计流都 ended）、模拟 NotAllowedError 时关闭弹窗/无附件/权限错误 Toast；Android UA 点击拍照仍触发 `cameraInput capture=environment` filechooser 且 `cameraModal` 隐藏。全程无 pageerror/console.error/失败请求。Worker 23/23、Java 61/61；本功能为纯前端增量，未重跑真实模型 SSE E2E。
+- **边界**：自动化为 Chromium fake video device（1920×1080 测试画面），不是物理摄像头实拍；真实笔记本/外接摄像头画面质量、系统权限弹层、企业策略禁用、摄像头被其他程序占用（错误映射已实现但未实机注入）、手机真机权限/取消/旋转/HEIC 实拍仍需实机验证。`getUserMedia` 要求 HTTPS 或 localhost 且用户授权；旧桌面浏览器不支持时提示改从相册/文件选择。
 
 ### 输入区学习模块快捷切换
 
@@ -127,7 +136,7 @@ Workers AI 使用账号的每日免费额度（写稿时为每天 10,000 Neurons
 | [src/index.js](src/index.js) | Worker / Pages Function 全部后端逻辑（路由、教师鉴权、签名会话、规则预检、图片 multipart 校验、OCR/视觉回答、SSE `/api/chat/stream`、Workers AI 调用与能力声明） |
 | [src/generated.js](src/generated.js) | 由 Java 目录和提示词导出的数据，不应手改；修改规则请改 Java 源后重新导出 |
 | [test/worker.test.mjs](test/worker.test.mjs) | **23 项**本地自动化测试（Node 内置 test runner + 假 AI 绑定），覆盖原 12 项接口契约/教师认证/防伪造/范围拦截/503、图片轮 4 次调用顺序/识别 JSON/越界图/教师空 OCR/multipart 校验，以及 v1.3 正常流阶段→多 delta→done、审核拒绝时原文绝不出现在 SSE、教师流式去 `<think>`、图片流式、流式校验/错误事件、UTF-16 代理对拆分保护 |
-| [test/ui-feature-smoke.mjs](test/ui-feature-smoke.mjs) | 无真实模型浏览器回归：用 5 条 IndexedDB 夹具覆盖分组、搜索、二次确认删除/清空、含图片会话恢复、LaTeX 摘要清理、KaTeX 排版、桌面/手机布局；v1.4 新增教师模式（拦截 SSE 夹具提交真实前端流式写入）、教师记录解锁/重开恢复、正常模式锁定与搜索/ARIA 不泄露、打开抽屉隐藏角标/关闭恢复；v1.5 新增传题来源菜单（拍照 `capture=environment` / 相册文件）、键盘与焦点、filechooser/压缩预览、手机 390×844 视口断言；最终部署上 **71 项断言通过** |
+| [test/ui-feature-smoke.mjs](test/ui-feature-smoke.mjs) | 无真实模型浏览器回归：用 5 条 IndexedDB 夹具覆盖分组、搜索、二次确认删除/清空、含图片会话恢复、LaTeX 摘要清理、KaTeX 排版、桌面/手机布局；v1.4 新增教师模式（拦截 SSE 夹具提交真实前端流式写入）、教师记录解锁/重开恢复、正常模式锁定与搜索/ARIA 不泄露、打开抽屉隐藏角标/关闭恢复；v1.5 新增传题来源菜单（拍照 `capture=environment` / 相册文件）、键盘与焦点、filechooser/压缩预览、手机 390×844 视口断言；v1.6 新增桌面网页摄像头取景（fake video device：getUserMedia/video/截帧/轨道 ended/权限拒绝 Toast/手机 UA 分支）断言；最终部署上 **77 项断言通过** |
 | [test/ui-image-e2e.mjs](test/ui-image-e2e.mjs) | 真实模型 + 真实浏览器端到端：上传数学题照片 → 识别/解析 → IndexedDB 历史 → 刷新恢复 → 同会话追问 → 新对话/大图/手机路径；会消耗 Workers AI 免费额度；v1.3 起等待断言已适配流式（等待 `.streaming` 结束后再取最终文本） |
 | [test/ui-streaming-e2e.mjs](test/ui-streaming-e2e.mjs) | 真实线上流式浏览器 E2E：教师模式长回答逐段增长/阶段/最终消息，并验证 v1.4 教师记录写入、教师抽屉解锁显示/恢复及角标隐藏；退出后正常模式硬规则 SSE 拒答与历史写入、正常抽屉中教师记录锁定/不泄露、角标恢复；会消耗一次教师真实模型调用 |
 | [scripts/build-pages.mjs](scripts/build-pages.mjs) | 复制静态前端，并用 esbuild 把 Worker 打成 `pages-dist/_worker.js` |
@@ -202,7 +211,7 @@ npm test          # 23 项，不需要网络或真实 Workers AI
 npm run build:pages
 
 # 可选浏览器回归（从仓库根目录执行；需要 playwright-core + Edge/Chrome；密码通过环境变量传入，不写入脚本）
-# 1) 夹具驱动的历史/图片/流式夹具/拍照传题来源菜单 UI 回归（最终 71 项），不调用真实模型
+# 1) 夹具驱动的历史/图片/流式夹具/拍照传题/电脑摄像头 UI 回归（最终 77 项），不调用真实模型；脚本带 Chromium fake camera 参数
 PLAYWRIGHT_CORE_PATH=/path/to/playwright-core TEACHER_PASSWORD=... node cloudflare/test/ui-feature-smoke.mjs
 # 2) 真实线上图片首答 + 历史追问 E2E，会消耗 Workers AI 额度与 1~3 分钟
 PLAYWRIGHT_CORE_PATH=/path/to/playwright-core node cloudflare/test/ui-image-e2e.mjs
@@ -261,12 +270,17 @@ PLAYWRIGHT_CORE_PATH=/path/to/playwright-core TEACHER_PASSWORD=... node cloudfla
 - **UI 夹具回归**：`cloudflare/test/ui-feature-smoke.mjs` 最终 **71/71 全部通过**（v1.4 为 59 项；v1.5 新增 12 项），无 pageerror/console.error/失败请求。重点：① 点击 `#imageButton` 打开来源菜单，`aria-expanded=true`，`role=menuitem` 两项为 `camera,upload`，首项焦点 `#photoCameraButton`；② `#cameraInput` 为独立 input，`accept="image/*"`、`capture="environment"`，`#imageInput` 无 capture；③ 桌面菜单在视口内无横向溢出；ArrowDown/ArrowUp 移动焦点，Esc 收起、`aria-expanded=false`、焦点归还 `#imageButton`；④ 点击“从相册或文件选择”触发 filechooser，其 element 为 `#imageInput`，设置真实 `testdata/images/math-question.png` 后附件出现 `data:image/jpeg;base64,…` 预览、状态“先识别题目，再给出解析”；⑤ 点击“拍照传题”触发 filechooser，其 element 为 `#cameraInput` 且带 capture=`environment`，选择的图片进入同一压缩/预览链路（JPEG dataURL + 先识别状态），菜单收起；⑥ 手机 390×844 打开菜单的 left/right/top/bottom 全在视口内、`scrollWidth<=innerWidth+1`，两项文案可见、camera capture 生效、Esc 回焦；⑦ 原有 invalid file/预览/移除、历史/教师记录/锁定/角标、手机布局等继续通过。截图：[cloudflare-photo-menu-mobile.png](../docs/screenshots/cloudflare-photo-menu-mobile.png)。
 - **未实拍边界**：无头 Edge 不会真的打开手机摄像头；`filechooser` 只证明 `#cameraInput` 被正确点击/带后置 capture 属性、文件进入统一管线。真实 iOS/Android 相机权限弹窗/拒绝、拍照取消、旋转/前后摄切换、HEIC 与图像质量需真机验证。桌面浏览器可忽略 capture 回退文件选择。Worker 契约 23/23、Java 61/61 未变；v1.5 纯前端改动，未重跑真实模型 SSE E2E。
 
+### v1.6 电脑摄像头验收（2026-12-31，最终部署）
+
+- **UI 夹具回归**：`cloudflare/test/ui-feature-smoke.mjs` 最终 **77/77 全部通过**（v1.4 为 59、v1.5 为 71；v1.6 净增 6 项），无 pageerror/console.error/失败请求。使用 Edge headless + Chromium fake video device：`--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`，桌面上下文授予 camera 权限并包装 `getUserMedia` 记录流；fake video 1920×1080。新增/替换断言：① 桌面点击拍照传题打开 `#cameraModal`（面板 role=dialog、aria-modal=true，来源菜单收起，不触发普通 filechooser）；② 取景 `<video id="cameraPreview">` readyState>=2、videoWidth=1920、videoHeight=1080、paused=false、srcObject 非空、1 条 live video track、加载遮罩隐藏、`#cameraShutter` 可用、弹窗在视口内且无横向溢出；③ Esc 后弹窗隐藏、`video.srcObject===null`、所有已打开流的轨道 ended、无附件、焦点回 `#imageButton`；④ 重开并点击 `#cameraShutter`：弹窗隐藏、附件出现 `data:image/jpeg;base64,…`、`alt` 含 `webcam-`、状态“先识别题目”，累计流均 ended；⑤ 模拟 NotAllowedError：弹窗关闭、无附件、`.toast.error` 含“未获得摄像头权限/允许本站访问摄像头”；⑥ Android 14 Pixel UA 独立上下文点击拍照触发 filechooser 且其 element 为 `#cameraInput`（capture=environment、accept=image/*），`#cameraModal` 保持隐藏。原有来源菜单/键盘/Esc、相册/文件、手机 390×844 菜单、教师历史/锁定/角标等继续通过。
+- **未实拍边界**：fake video 设备不是真实物理摄像头；真实摄像头画质/对焦/系统权限弹层/企业策略禁用/占用（NotReadableError 只实现了错误映射，未实机注入）与手机真机相机权限/取消/旋转/HEIC 实拍未自动化。浏览器需安全上下文 HTTPS/localhost 且允许摄像头。Worker 仍 23/23、Java 仍 61/61；无真实模型调用，未重跑真实模型流式 E2E。相关文档已同步 v1.6：[方案规划](../docs/01-方案规划.md)、[架构设计](../docs/02-架构设计.md)、[测试用例](../docs/03-测试用例.md)。
+
 ### 已观察到的限制
 
 - 回答时延受 Workers AI 排队和输出长度影响明显；正常文字模式需要 3 次串行调用，代表子集最长约 42 秒；图片正常模式需要 4 次串行调用，真实观测首答 27.3–57.1 秒、同会话文字追问 19.2–24.2 秒，偶尔可能更久。前端没有设置短超时，会一直等待并以 pending 状态展示。
 - 免费额度会耗尽；若耗尽或上游异常返回 503。图片 OCR、视觉回答比纯文字消耗更多额度，仓库里的真实 E2E 脚本会发起两次真实模型调用。若用于真实班级/公开流量，建议开启 Workers Paid 并监控 Workers AI 用量，或为审核/视觉环节选择更稳定的付费模型。
 - 图片识题当前每轮仅支持 **1 张** JPG/PNG/WebP，浏览器端压缩为最长边 ≤1600px 的 JPEG，服务端上限 4MB；浏览器可解码的 HEIC 会先尝试转 JPEG，不能解码时提示换图。未做题目切边增强、手写体专项优化；模糊、反光、倾斜或复杂公式可能误识别，界面用“识别出的题目”卡片请用户复核，不代表自动批改或保证答案正确。`ui-image-e2e.mjs` 是真实模型抽样而非图片识别准确率评测。
-- **拍照传题的设备差异**：`capture="environment"` 只是标准提示，部分桌面/旧浏览器会回退为文件选择器；真实手机相机权限拒绝/取消/旋转、HEIC/设备兼容性与拍摄质量未在自动化中实拍验证。上传前仍限制源文件 ≤25MB 并在浏览器内压缩为最长边 ≤1600px 的 JPEG（≤4MB），原图不会未经压缩直接上传；无法解码时 Toast 提示，不生成附件。
+- **拍照/电脑摄像头的设备差异与隐私（v1.6 更新）**：手机/平板使用 `capture="environment"` 原生 input；电脑/笔记本使用 `getUserMedia` 网页内取景（HTTPS/localhost，点击时请求摄像头许可、仅 video 不请求 audio），取消/Esc/遮罩/拍摄/异常都会停止轨道并清空 srcObject，只把当前帧转为 JPEG 进入原有压缩/预览/识别流程，不录制/不上传视频流。自动化用 Chromium fake video device 验证 API/轨道/截帧/权限错误，真实物理摄像头画质/系统权限弹层/企业策略阻止/占用与手机真机权限/取消/旋转/HEIC 仍需实机验证；桌面不支持 getUserMedia 时改提示从相册/文件选择。源文件仍限 ≤25MB，浏览器内压缩为最长边 ≤1600px 的 JPEG（≤4MB），无法解码时 Toast、不生成附件。
 - 历史记录仅存在此浏览器 IndexedDB（上限 60 条，正常+教师共享、自动淘汰最旧），没有账号、跨设备同步或云端备份；清理浏览器站点数据会丢失。服务端 `conversationId` 默认 7 天后过期，过期后仍可阅读本地旧记录，但继续提问会由 Worker 自动开新上下文，模型不一定记得很早的轮次；短期上下文只包含最近 12 条且助手消息截断 3000 字。v1.4 起正常与教师模式对话都保存为历史；教师记录在正常模式下锁定显示、不参与正文搜索，重新验证教师模式后才解锁查看/继续；正常模式记录在教师模式下也锁定。记录及图片预览、识别文字、问答均以未加密形式留在本机，共用设备请删除/清空或清除站点数据。
 - `$...$` 行内公式已加入前端 `renderMathInElement` 分隔符配置（放在 `$$` 之后）；这样 GLM/Llama 常见的数学输出可以正常渲染。若回答中出现表示货币的成对 `$`，可能被误判为公式，这是通用自动渲染的取舍；也在“识别出的题目”卡片中使用同一规则。
 - **流式不是模型原始 token 直出**：v1.3 后端仍先同步完成整轮生成（正常模式还要完成 Audit），再由 Worker 以 `delta` 推送清理/审核后的最终文本；教师模式同样要等完整生成后才分段发送。因此首字时间没有因流式显著下降、未提供“停止生成”按钮或跨刷新续传正在生成的回答；若中途网络断开/服务端错误，本轮半截助手气泡会被移除并恢复输入/附件，模型调用可能已消耗额度。后续若要实现真正的 token 级低延迟直出，需要先设计安全的流式输出审核策略。终端/代理必须支持未缓冲的 `text/event-stream`（当前 `pages.dev` 已实测）；若未来加代理/缓存，需要保留 `Cache-Control:no-transform` 并关闭响应缓冲。

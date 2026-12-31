@@ -28,6 +28,11 @@
         moduleMenuOpen: false,
         moduleMenuSubjectId: null,
         photoMenuOpen: false,
+        cameraModalOpen: false,
+        cameraOpening: false,
+        cameraStream: null,
+        cameraReturnFocus: null,
+        cameraSession: 0,
         historyId: null,
         attachment: null,
         attachmentBusy: false,
@@ -93,6 +98,12 @@
         photoMenu: $('photoMenu'),
         photoCameraButton: $('photoCameraButton'),
         photoUploadButton: $('photoUploadButton'),
+        cameraModal: $('cameraModal'),
+        cameraPreview: $('cameraPreview'),
+        cameraLoading: $('cameraLoading'),
+        cameraShutter: $('cameraShutter'),
+        cameraCancel: $('cameraCancel'),
+        cameraModalClose: $('cameraModalClose'),
         composerModule: $('composerModule'),
         composerModuleText: $('composerModuleText'),
         composerModuleMenu: $('composerModuleMenu'),
@@ -170,6 +181,14 @@
         els.photoMenu.addEventListener('click', onPhotoMenuClick);
         els.photoMenu.addEventListener('keydown', onPhotoMenuKeydown);
         els.photoMenu.addEventListener('focusout', onPhotoMenuFocusOut);
+        els.cameraShutter.addEventListener('click', captureCameraFrame);
+        els.cameraCancel.addEventListener('click', () => closeCameraCaptureModal(true));
+        els.cameraModalClose.addEventListener('click', () => closeCameraCaptureModal(true));
+        els.cameraModal.addEventListener('click', (event) => {
+            if (event.target === els.cameraModal) {
+                closeCameraCaptureModal(true);
+            }
+        });
         els.attachmentRemove.addEventListener('click', removeAttachmentAndFocus);
         els.imageLightboxClose.addEventListener('click', () => closeImageLightbox());
         els.imageLightbox.addEventListener('click', onImageLightboxClick);
@@ -553,14 +572,236 @@
         }
     }
 
+    function prefersNativeCameraCapture() {
+        const ua = navigator.userAgent || '';
+        if (/Android|iPhone|iPad|iPod|Mobile|HarmonyOS|Windows Phone/i.test(ua)) {
+            return true;
+        }
+        // iPadOS may report a Macintosh UA while still being touch-first; prefer its native camera there.
+        return /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1 && window.matchMedia('(pointer: coarse)').matches;
+    }
+
+    function cameraCaptureSupported() {
+        return typeof navigator.mediaDevices?.getUserMedia === 'function';
+    }
+
     function choosePhotoSource(source) {
         if (!state.features.images || !state.ready || state.isSending || state.attachmentBusy) {
             closePhotoMenu(false);
             return;
         }
-        // Keep the native picker/back-camera call in the same user gesture as the menu click.
-        closePhotoMenu(true);
-        (source === 'camera' ? els.cameraInput : els.imageInput).click();
+        if (source === 'upload') {
+            // Keep the native gallery/file picker call in the same user gesture as the menu click.
+            closePhotoMenu(true);
+            els.imageInput.click();
+            return;
+        }
+        if (prefersNativeCameraCapture()) {
+            // Phones/tablets: native capture input can open the rear camera directly (mobile flow preserved).
+            closePhotoMenu(true);
+            els.cameraInput.click();
+            return;
+        }
+        // Desktop/laptop: open an in-page webcam preview using getUserMedia instead of a file chooser.
+        closePhotoMenu(false);
+        if (!cameraCaptureSupported()) {
+            toast('当前浏览器无法打开电脑摄像头，请从“相册或文件选择”添加图片。', 'info');
+            els.imageButton.focus({ preventScroll: true });
+            return;
+        }
+        void openCameraCaptureModal();
+    }
+
+    function stopVideoStream(stream) {
+        if (!stream) {
+            return;
+        }
+        for (const track of stream.getTracks()) {
+            try {
+                track.stop();
+            } catch (error) {
+                // A stream that has already ended can be stopped again safely.
+            }
+        }
+    }
+
+    function stopCameraStream() {
+        if (state.cameraStream) {
+            stopVideoStream(state.cameraStream);
+            state.cameraStream = null;
+        }
+        if (els.cameraPreview) {
+            try {
+                els.cameraPreview.pause();
+            } catch (error) {
+                // Ignore pause errors for an uninitialized/ended media element.
+            }
+            els.cameraPreview.srcObject = null;
+        }
+    }
+
+    function cameraErrorMessage(error) {
+        const name = error && error.name ? error.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+            return '未获得摄像头权限。请在浏览器地址栏允许本站访问摄像头后重试，或改从“相册或文件选择”。';
+        }
+        if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
+            return '没有检测到可用摄像头。请连接或启用摄像头后重试，或改从“相册或文件选择”。';
+        }
+        if (name === 'NotReadableError' || name === 'TrackStartError') {
+            return '摄像头暂时无法读取，可能被其他程序占用。请关闭占用摄像头的程序后重试。';
+        }
+        if (name === 'AbortError') {
+            return '摄像头启动被中断，请重试或改从“相册或文件选择”。';
+        }
+        return '无法打开摄像头，请检查设备与浏览器权限后重试，或改从“相册或文件选择”。';
+    }
+
+    function closeCameraCaptureModal(returnFocus) {
+        if (!state.cameraModalOpen) {
+            stopCameraStream();
+            return;
+        }
+        state.cameraModalOpen = false;
+        state.cameraOpening = false;
+        state.cameraSession += 1;
+        stopCameraStream();
+        els.cameraModal.hidden = true;
+        els.cameraShutter.disabled = true;
+        els.cameraLoading.hidden = false;
+        const preferred = state.cameraReturnFocus;
+        const canUsePreferred = preferred && document.contains(preferred) && !preferred.disabled && preferred.getClientRects().length > 0;
+        const returnTarget = canUsePreferred ? preferred : els.imageButton;
+        state.cameraReturnFocus = null;
+        if (returnFocus && returnTarget && !returnTarget.hidden && !returnTarget.disabled) {
+            returnTarget.focus({ preventScroll: true });
+        }
+    }
+
+    async function openCameraCaptureModal() {
+        if (state.cameraModalOpen || !cameraCaptureSupported()) {
+            return;
+        }
+        if (!state.features.images || !state.ready || state.isSending || state.attachmentBusy) {
+            return;
+        }
+        if (state.historyOpen) {
+            closeHistoryDrawer(false);
+        }
+        if (state.moduleMenuOpen) {
+            closeModuleMenu(false);
+        }
+        if (state.photoMenuOpen) {
+            closePhotoMenu(false);
+        }
+        if (state.sidebarOpen) {
+            setSidebarOpen(false);
+        }
+        state.cameraReturnFocus = els.imageButton;
+        state.cameraSession += 1;
+        const session = state.cameraSession;
+        state.cameraModalOpen = true;
+        state.cameraOpening = true;
+        els.cameraLoading.hidden = false;
+        els.cameraShutter.disabled = true;
+        els.cameraPreview.srcObject = null;
+        els.cameraModal.hidden = false;
+        window.requestAnimationFrame(() => {
+            if (state.cameraModalOpen) {
+                els.cameraModalClose.focus({ preventScroll: true });
+            }
+        });
+        try {
+            let stream;
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: { ideal: 1920 }, height: { ideal: 1080 } },
+                    audio: false,
+                });
+            } catch (error) {
+                if (error && (error.name === 'OverconstrainedError' || error.name === 'ConstraintNotSatisfiedError')) {
+                    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                } else {
+                    throw error;
+                }
+            }
+            if (!state.cameraModalOpen || !state.cameraOpening || session !== state.cameraSession) {
+                stopVideoStream(stream);
+                return;
+            }
+            state.cameraStream = stream;
+            els.cameraPreview.srcObject = stream;
+            try {
+                await els.cameraPreview.play();
+            } catch (error) {
+                // Muted inline playback normally succeeds; keep the stream attached for capture/close logic.
+            }
+            if (!state.cameraModalOpen || !state.cameraOpening || session !== state.cameraSession) {
+                if (state.cameraStream === stream) {
+                    stopCameraStream();
+                } else {
+                    stopVideoStream(stream);
+                }
+                return;
+            }
+            state.cameraOpening = false;
+            els.cameraLoading.hidden = true;
+            els.cameraShutter.disabled = false;
+            els.cameraShutter.focus({ preventScroll: true });
+        } catch (error) {
+            if (!state.cameraModalOpen || session !== state.cameraSession) {
+                return;
+            }
+            state.cameraOpening = false;
+            closeCameraCaptureModal(true);
+            toast(cameraErrorMessage(error), 'error');
+        }
+    }
+
+    function captureCameraFrame() {
+        if (!state.cameraModalOpen || state.cameraOpening || !state.cameraStream) {
+            return;
+        }
+        const video = els.cameraPreview;
+        const width = video.videoWidth;
+        const height = video.videoHeight;
+        if (!width || !height) {
+            toast('摄像头画面还没准备好，请稍等片刻后再拍。', 'info');
+            return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        if (!context) {
+            toast('当前浏览器无法截取摄像头画面，请改从“相册或文件选择”。', 'error');
+            return;
+        }
+        context.drawImage(video, 0, 0, width, height);
+        els.cameraShutter.disabled = true;
+        const session = state.cameraSession;
+        void (async () => {
+            try {
+                const blob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+                if (!state.cameraModalOpen || session !== state.cameraSession) {
+                    return;
+                }
+                if (!blob) {
+                    els.cameraShutter.disabled = false;
+                    toast('拍摄画面保存失败，请重试或改从“相册或文件选择”。', 'error');
+                    return;
+                }
+                const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+                const file = new File([blob], `webcam-${stamp}.jpg`, { type: 'image/jpeg' });
+                closeCameraCaptureModal(false);
+                await acceptImageFile(file);
+            } catch (error) {
+                if (state.cameraModalOpen && session === state.cameraSession) {
+                    els.cameraShutter.disabled = false;
+                }
+                toast('拍摄画面失败，请重试或改从“相册或文件选择”。', 'error');
+            }
+        })();
     }
 
     function onPhotoMenuClick(event) {
@@ -1487,6 +1728,9 @@
         els.imageButton.setAttribute('aria-label', state.teacherMode ? '选择题目图片来源：拍照传题或上传图片，教师模式' : '选择题目图片来源：拍照传题或上传图片');
         if (!state.features.images || !state.ready || state.isSending || state.attachmentBusy) {
             closePhotoMenu(false);
+            if (state.cameraModalOpen) {
+                closeCameraCaptureModal(false);
+            }
         }
         els.attachmentRemove.disabled = state.isSending || state.attachmentBusy;
         updateHistoryButtonHint();
@@ -2216,6 +2460,11 @@
 
     function onGlobalKeydown(event) {
         if (event.key === 'Escape') {
+            if (state.cameraModalOpen) {
+                event.preventDefault();
+                closeCameraCaptureModal(true);
+                return;
+            }
             if (!els.teacherModal.hidden) {
                 if (!state.isLoggingIn) {
                     event.preventDefault();
@@ -2252,7 +2501,9 @@
         if (event.key !== 'Tab') {
             return;
         }
-        if (!els.teacherModal.hidden) {
+        if (state.cameraModalOpen) {
+            trapFocusIn(els.cameraModal, event);
+        } else if (!els.teacherModal.hidden) {
             trapFocusIn(els.teacherModal, event);
         } else if (state.lightboxOpen) {
             trapFocusIn(els.imageLightbox, event);
