@@ -3,7 +3,8 @@
  *
  * 在真实 Edge 中登录教师模式，提交一个长回答问题，轮询 .message.assistant.streaming
  * 观察助手气泡文字从少量增加到完整显示；验证阶段文案、最终消息落盘与 KaTeX、教师模式
- * 不写历史。退出教师模式后再发一个硬规则拒答问题，验证正常模式 SSE 路径与历史写入。
+ * 记录写入本机历史并可在教师模式下重新打开；退出后用正常模式发硬规则拒答验证 SSE、历史 +1，
+ * 以及正常模式下教师记录被锁定且不泄露正文。
  * 截图保存到 docs/screenshots/cloudflare-streaming.png（流式中）与 cloudflare-streaming-done.png。
  *
  * 用法（仓库根目录，Node.js 24+、playwright-core、Edge、真实教师密码环境变量）：
@@ -122,11 +123,38 @@ assert(lastStream.at - firstStream.at >= 150, '流式更新持续约 ' + (lastSt
 assert(finalState && !finalState.pending && !finalState.streaming && finalState.assistantCount === 1, 'done 事件后加载气泡被最终助手消息替换，流式状态结束');
 assert(finalState.lastLen >= 300 && (finalState.katex >= 1 || !finalState.lastText.includes('$')), '最终回答完整显示；包含公式时使用 KaTeX 排版（本次公式节点 ' + finalState.katex + '）');
 assert(out.teacherTimeline.phases.some((label) => label.includes('正在思考并组织回答')), '等待阶段显示教师模式阶段文案');
-assert(finalState.historyCount === '0', '教师模式流式对话没有写入本机历史');
+assert(finalState.historyCount === '1', '教师模式流式对话写入本机历史并显示角标 1');
 await page.evaluate(() => { document.getElementById('chatScroll').scrollTop = 0; });
 await sleep(200);
 await page.screenshot({ path: path.join(screenshots, 'cloudflare-streaming-done.png') });
-await writeFile(path.join(os.tmpdir(), 'gaokao-stream-browser.json'), JSON.stringify(out, null, 2));
+// v1.4: teacher history is recorded and can be opened while still in teacher mode.
+const teacherDb = await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => { const req = indexedDB.open('gaokao-ai-history', 1); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+    const records = await new Promise((resolve, reject) => { const req = db.transaction('conversations', 'readonly').objectStore('conversations').getAll(); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+    db.close();
+    return records.map((r) => ({ id: r.id, mode: r.mode, title: r.title, moduleId: r.moduleId, messages: r.messages.length, answerMeta: r.messages[1]?.meta, hasConversationId: typeof r.conversationId === 'string' && r.conversationId.length > 20 }));
+});
+out.teacherDb = teacherDb;
+assert(teacherDb.length === 1 && teacherDb[0].mode === 'teacher' && teacherDb[0].messages === 2, '教师模式对话以 mode=teacher 写入 IndexedDB');
+assert(teacherDb[0].moduleId === null && teacherDb[0].answerMeta?.mode === 'teacher' && teacherDb[0].hasConversationId, '教师历史不绑定学科模块，保留教师回答 meta 与会话令牌');
+await page.locator('#historyButton').click();
+await page.waitForSelector('#historyDrawer.open .history-item', { timeout: 8000 });
+await sleep(150);
+const teacherDrawer = await page.evaluate(() => ({
+    badgeHidden: document.getElementById('historyCount').hidden,
+    locked: Boolean(document.querySelector('#historyList .history-item.is-locked')),
+    tag: document.querySelector('#historyList .history-tag')?.textContent || '',
+    title: document.querySelector('#historyList .history-item-title')?.textContent || '',
+    preview: document.querySelector('#historyList .history-item-preview')?.textContent || '',
+    lockFlag: document.querySelector('#historyList .history-lock-flag')?.textContent || '',
+}));
+out.teacherDrawer = teacherDrawer;
+assert(teacherDrawer.badgeHidden, '教师模式打开记录抽屉时隐藏顶部数量角标');
+assert(!teacherDrawer.locked && teacherDrawer.tag === '教师模式 · 自由问答' && teacherDrawer.title.includes('光合作用') && teacherDrawer.preview.length > 15, '教师模式抽屉解锁完整显示教师记录（标题/预览/教师标签）');
+await page.screenshot({ path: path.join(screenshots, 'cloudflare-teacher-history.png') });
+await page.locator('#historyDrawer .history-open').first().click();
+await page.waitForFunction(() => document.getElementById('historyDrawer').hidden === true && document.querySelectorAll('.message').length === 2 && Boolean(document.querySelector('.assistant-bubble.teacher-answer')), { timeout: 8000 });
+assert(!(await page.locator('#historyCount').isHidden()) && (await page.locator('#historyCount').innerText()) === '1', '关闭抽屉后角标恢复为 1，教师模式可重新打开并恢复该记录');
 
 // ---------- Exit teacher; normal hard-rule stream is quick and verifies normal SSE path in UI ----------
 await page.locator('#teacherSwitch').click();
@@ -146,7 +174,34 @@ const normalInfo = await page.evaluate(() => ({
 out.normalHardRule = { elapsedMs: Date.now() - normalStart, ...normalInfo };
 console.log('normal hard rule:', JSON.stringify(out.normalHardRule));
 assert(normalInfo.normalAnswer === '请提问与高中科目有关的问题', '退出教师模式后，正常模式 SSE 路径的固定拒答逐字正确');
-assert(normalInfo.historyCount === '1', '正常模式拒答会话写入本机历史（教师模式对话仍不写入）');
+assert(normalInfo.historyCount === '2', '正常模式拒答会话写入本机历史，教师记录保留，角标变为 2');
+
+// Normal mode sees the teacher record as locked/masked and contains no teacher-mode secret text.
+await page.locator('#historyButton').click();
+await page.waitForSelector('#historyDrawer.open .history-item', { timeout: 8000 });
+await sleep(150);
+const lockedView = await page.evaluate(() => {
+    const drawer = document.getElementById('historyDrawer');
+    const locked = drawer.querySelector('#historyList .history-item.is-locked');
+    return {
+        badgeHidden: document.getElementById('historyCount').hidden,
+        count: drawer.querySelectorAll('#historyList .history-item').length,
+        lockedCount: drawer.querySelectorAll('#historyList .history-item.is-locked').length,
+        lockedTitle: locked?.querySelector('.history-item-title')?.textContent || '',
+        lockedPreview: locked?.querySelector('.history-item-preview')?.textContent || '',
+        lockedTag: locked?.querySelector('.history-tag')?.textContent || '',
+        lockFlag: locked?.querySelector('.history-lock-flag')?.textContent || '',
+        drawerText: drawer.innerText,
+    };
+});
+out.normalLockedHistory = lockedView;
+assert(lockedView.badgeHidden && lockedView.count === 2 && lockedView.lockedCount === 1, '正常模式打开抽屉：角标隐藏，共 2 条记录，其中 1 条教师记录锁定');
+assert(lockedView.lockedTitle === '教师模式对话' && lockedView.lockedTag === '教师模式 · 自由问答' && lockedView.lockFlag === '需开启教师模式' && lockedView.lockedPreview.includes('开启教师模式后可查看'), '正常模式教师记录显示锁定标题/预览/标签提示');
+assert(!lockedView.drawerText.includes('光合作用'), '正常模式抽屉不泄露教师记录的题干与回答正文');
+await page.locator('#historyClose').click();
+await page.waitForFunction(() => document.getElementById('historyDrawer').hidden === true, { timeout: 3000 });
+assert(!(await page.locator('#historyCount').isHidden()) && (await page.locator('#historyCount').innerText()) === '2', '关闭抽屉后角标恢复显示 2');
+await writeFile(path.join(os.tmpdir(), 'gaokao-stream-browser.json'), JSON.stringify(out, null, 2));
 assert(errors.length === 0, '流式 UI 测试无 pageerror/console.error（' + errors.length + ' 条）');
 assert(requestsFailed.length === 0, '流式 UI 测试无失败请求（' + requestsFailed.length + ' 条）');
 console.log('ALL STREAM BROWSER CHECKS PASSED');

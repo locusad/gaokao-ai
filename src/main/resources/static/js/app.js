@@ -2351,16 +2351,16 @@
             return;
         }
         let hint;
-        if (state.teacherMode) {
-            hint = '教师模式对话不保存；请先退出教师模式再查看历史记录';
-        } else if (state.isSending) {
+        if (state.isSending) {
             hint = '请等待当前回答完成后再查看历史对话';
         } else if (state.attachmentBusy) {
             hint = '正在处理图片，请稍候';
         } else if (state.historyRecords.length > 0) {
-            hint = `查看本机历史对话（${state.historyRecords.length} 条）`;
+            hint = state.teacherMode
+                ? `查看本机历史对话（${state.historyRecords.length} 条，当前为教师模式）`
+                : `查看本机历史对话（${state.historyRecords.length} 条）`;
         } else {
-            hint = '查看本机历史对话';
+            hint = state.teacherMode ? '查看本机历史对话（教师模式）' : '查看本机历史对话';
         }
         els.historyButton.title = hint;
     }
@@ -2369,7 +2369,8 @@
         const count = state.historyRecords.length;
         if (els.historyCount) {
             els.historyCount.textContent = count > 99 ? '99+' : String(count);
-            els.historyCount.hidden = count === 0;
+            // When the history drawer is open, hide the count badge on the topbar button; restore it on close.
+            els.historyCount.hidden = count === 0 || state.historyOpen;
         }
         updateHistoryButtonHint();
     }
@@ -2377,10 +2378,6 @@
     function onHistoryButtonClick() {
         if (!state.features.history) {
             toast('历史对话功能需要 Cloudflare 在线版支持。', 'info');
-            return;
-        }
-        if (state.teacherMode) {
-            toast('教师模式对话不保存；请先退出教师模式，再查看历史记录。', 'info');
             return;
         }
         if (!state.ready) {
@@ -2409,6 +2406,7 @@
         clearTimeout(historyArmTimer);
         historyArmTimer = null;
         state.historyOpen = true;
+        updateHistoryCount();
         state.historySearch = '';
         state.historyArmedDeleteId = null;
         state.historyClearArmed = false;
@@ -2443,6 +2441,7 @@
         els.historyBackdrop.hidden = true;
         els.historyButton.setAttribute('aria-expanded', 'false');
         els.historyList.replaceChildren();
+        updateHistoryCount();
         if (returnFocus && state.ready) {
             els.historyButton.focus({ preventScroll: true });
         }
@@ -2573,15 +2572,19 @@
             desc.textContent = '换个关键词试试，或清空搜索查看全部记录。';
         } else {
             title.textContent = '还没有历史对话';
-            desc.textContent = '在正常模式下提问或上传题目图片，回答结束后会自动保存在这里，仅保存在当前浏览器。';
+            desc.textContent = '在正常或教师模式下提问、上传题目图片，回答成功后会自动保存在这里，仅保存在当前浏览器；教师模式记录需开启教师模式后查看。';
         }
         wrapper.append(icon, title, desc);
         return wrapper;
     }
 
     function buildHistoryItem(record, groupLabel) {
+        const isTeacherRecord = record.mode === 'teacher';
+        const isCompatibleMode = isTeacherRecord === Boolean(state.teacherMode);
+        const maskTeacherContent = isTeacherRecord && !state.teacherMode;
+        const displayTitle = maskTeacherContent ? '教师模式对话' : (record.title || '未命名对话');
         const item = document.createElement('article');
-        item.className = `history-item${record.id === state.historyId ? ' is-active' : ''}`;
+        item.className = `history-item${record.id === state.historyId ? ' is-active' : ''}${isCompatibleMode ? '' : ' is-locked'}${isTeacherRecord ? ' is-teacher-history' : ''}`;
         item.setAttribute('role', 'listitem');
         item.dataset.historyId = record.id;
 
@@ -2590,17 +2593,23 @@
         openButton.className = 'history-open';
         openButton.dataset.action = 'open';
         openButton.dataset.historyId = record.id;
-        openButton.setAttribute('aria-label', `打开历史对话：${record.title || '未命名对话'}`);
+        openButton.setAttribute('aria-label', maskTeacherContent
+            ? '教师模式对话，开启教师模式后可查看'
+            : isCompatibleMode
+                ? `打开历史对话：${displayTitle}`
+                : `正常模式历史对话，退出教师模式后可查看：${displayTitle}`);
 
         const title = document.createElement('span');
         title.className = 'history-item-title';
-        title.textContent = record.title || '未命名对话';
+        title.textContent = displayTitle;
 
         const meta = document.createElement('span');
         meta.className = 'history-item-meta';
         const tag = document.createElement('span');
-        tag.className = 'history-tag';
-        const moduleLabel = [record.subjectName, record.moduleName].filter(Boolean).join(' · ') || '历史对话';
+        tag.className = `history-tag${isTeacherRecord ? ' is-teacher' : ''}`;
+        const moduleLabel = isTeacherRecord
+            ? '教师模式 · 自由问答'
+            : ([record.subjectName, record.moduleName].filter(Boolean).join(' · ') || '历史对话');
         tag.textContent = moduleLabel;
         tag.title = moduleLabel;
         const questionCount = record.messages.filter((message) => message && message.role === 'user').length;
@@ -2613,6 +2622,12 @@
             imageFlag.textContent = '含图片';
             meta.append(imageFlag);
         }
+        if (!isCompatibleMode) {
+            const lockFlag = document.createElement('span');
+            lockFlag.className = 'history-lock-flag';
+            lockFlag.textContent = isTeacherRecord ? '需开启教师模式' : '需退出教师模式';
+            meta.append(lockFlag);
+        }
         const time = document.createElement('span');
         time.className = 'history-time';
         time.textContent = formatHistoryItemTime(record.updatedAt, groupLabel);
@@ -2620,7 +2635,7 @@
 
         const preview = document.createElement('p');
         preview.className = 'history-item-preview';
-        preview.textContent = conversationPreview(record);
+        preview.textContent = maskTeacherContent ? '开启教师模式后可查看并继续此对话。' : conversationPreview(record);
 
         openButton.append(title, meta, preview);
 
@@ -2632,7 +2647,7 @@
         const armed = state.historyArmedDeleteId === record.id;
         deleteButton.classList.toggle('is-armed', armed);
         deleteButton.textContent = armed ? '确认删除' : '删除';
-        deleteButton.setAttribute('aria-label', armed ? `再次点击确认删除：${record.title || '未命名对话'}` : `删除历史对话：${record.title || '未命名对话'}`);
+        deleteButton.setAttribute('aria-label', armed ? `再次点击确认删除：${displayTitle}` : `删除历史对话：${displayTitle}`);
         item.append(openButton, deleteButton);
         return item;
     }
@@ -2642,7 +2657,16 @@
             return;
         }
         const query = state.historySearch.trim().toLowerCase();
-        const records = state.historyRecords.filter((record) => !query || historySearchText(record).includes(query));
+        const records = state.historyRecords.filter((record) => {
+            if (!query) {
+                return true;
+            }
+            // Do not leak locked teacher-mode content through search matches while in normal mode.
+            const searchCorpus = record.mode === 'teacher' && !state.teacherMode
+                ? '教师模式对话 教师模式记录 需开启教师模式后查看'
+                : historySearchText(record);
+            return searchCorpus.toLowerCase().includes(query);
+        });
         els.historyClear.disabled = state.historyRecords.length === 0 || state.isSending;
         els.historyClear.textContent = state.historyClearArmed ? '确认清空全部' : '清空全部';
         els.historyClear.classList.toggle('is-armed', state.historyClearArmed);
@@ -2785,6 +2809,15 @@
             refreshHistoryRecords({ render: true });
             return;
         }
+        const isTeacherRecord = record.mode === 'teacher';
+        if (isTeacherRecord && !state.teacherMode) {
+            toast('这条记录来自教师模式，请先开启教师模式后再查看。', 'info');
+            return;
+        }
+        if (!isTeacherRecord && state.teacherMode) {
+            toast('这条记录来自正常模式，请先退出教师模式后再查看。', 'info');
+            return;
+        }
         const module = moduleById(record.moduleId);
         if (module) {
             state.activeModuleId = module.id;
@@ -2814,7 +2847,7 @@
         updateSendState();
         scrollToBottom('auto');
         window.setTimeout(() => {
-            if (!state.isSending && !state.teacherMode) {
+            if (!state.isSending) {
                 els.messageInput.focus({ preventScroll: true });
             }
         }, 90);
@@ -2842,7 +2875,7 @@
             }
         }
         if (firstUser && firstUser.image) {
-            return `图片题目 · ${(module && module.name) || '学科提问'}`;
+            return `图片题目 · ${(module && module.name) || (state.teacherMode ? '自由问答' : '学科提问')}`;
         }
         return '新的学习对话';
     }
@@ -2922,8 +2955,10 @@
     function normalizeHistoryRecord(record) {
         const messages = normalizeHistoryMessages(record.messages);
         const firstUser = messages.find((message) => message.role === 'user');
+        const containsTeacherAnswer = messages.some((message) => message.role === 'assistant' && message.meta && message.meta.mode === 'teacher');
         return {
             id: String(record.id),
+            mode: record.mode === 'teacher' || containsTeacherAnswer ? 'teacher' : 'normal',
             title: typeof record.title === 'string' && record.title.trim()
                 ? record.title.slice(0, 80) : (shortTitle(firstUser && firstUser.content) || '历史对话'),
             createdAt: Number.isFinite(record.createdAt) ? record.createdAt : Date.now(),
@@ -2953,11 +2988,12 @@
     }
 
     async function persistCurrentConversation() {
-        if (state.teacherMode || state.messages.length === 0) {
+        if (state.messages.length === 0) {
             return;
         }
+        const teacherMode = Boolean(state.teacherMode);
         const module = activeModule();
-        if (!module) {
+        if (!teacherMode && !module) {
             return;
         }
         const firstUser = state.messages.find((message) => message.role === 'user');
@@ -2970,13 +3006,14 @@
         const id = state.historyId || generateHistoryId();
         const record = {
             id,
+            mode: teacherMode ? 'teacher' : 'normal',
             title: existing && existing.title ? existing.title : buildHistoryTitle(firstUser, module),
             createdAt: existing ? existing.createdAt : now,
             updatedAt: now,
-            moduleId: module.id,
-            subjectId: module.subjectId,
-            subjectName: module.subjectName,
-            moduleName: module.name,
+            moduleId: teacherMode ? null : module.id,
+            subjectId: teacherMode ? null : module.subjectId,
+            subjectName: teacherMode ? '' : module.subjectName,
+            moduleName: teacherMode ? '' : module.name,
             conversationId: state.conversationId || null,
             messages: state.messages
                 .filter((message) => message && (message.role === 'user' || message.role === 'assistant'))
