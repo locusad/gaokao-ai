@@ -33,7 +33,12 @@ if hasattr(sys.stdout, "reconfigure"):
 
 
 def request_json(url, payload=None, headers=None, timeout=240):
-    request_headers = {"Accept": "application/json"}
+    request_headers = {
+        "Accept": "application/json",
+        # Cloudflare's edge may reject Python-urllib's default signature (HTTP 403, error 1010).
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    }
     if payload is not None:
         request_headers["Content-Type"] = "application/json; charset=utf-8"
     if headers:

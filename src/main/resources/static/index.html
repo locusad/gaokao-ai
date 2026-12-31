@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#173c37">
-    <meta name="description" content="九科智问：基于本地大模型的高中九科学习答疑助手，支持分学科模块、严格范围审核与教师授权模式。">
+    <meta name="description" content="九科智问：基于云端 AI 模型的高中九科学习答疑助手，支持分学科模块、严格范围审核与教师授权模式。">
     <title>九科智问 · 高中九科 AI 答疑</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <link rel="stylesheet" href="/vendor/katex/katex.min.css">
@@ -24,7 +24,7 @@
             </div>
             <div class="brand-copy">
                 <p class="brand-name">九科智问</p>
-                <p class="brand-sub">高中九科 · 本地 AI 答疑</p>
+                <p class="brand-sub">高中九科 · AI 答疑</p>
             </div>
         </div>
 
@@ -65,7 +65,7 @@
 
         <div class="sidebar-foot">
             <span class="local-dot"></span>
-            <span>本地模型推理 · 对话仅保存在本机内存</span>
+            <span>云端模型推理 · 对话仅保留在本次会话</span>
         </div>
     </aside>
 
@@ -86,7 +86,7 @@
                 </div>
                 <div class="model-meta">
                     <span class="status-dot checking" id="modelDot" aria-hidden="true"></span>
-                    <span id="modelStatus">正在检查本地模型…</span>
+                    <span id="modelStatus">正在检查模型…</span>
                 </div>
             </div>
             <div class="topbar-actions">
@@ -156,7 +156,7 @@
                     </button>
                 </div>
             </form>
-            <p class="disclaimer">回答由本地模型生成，仅供学习参考，请核对关键结论。</p>
+            <p class="disclaimer">回答由 AI 模型生成，仅供学习参考，请核对关键结论。</p>
         </footer>
     </main>
 </div>
@@ -191,7 +191,7 @@
                 <button class="button button-primary" id="teacherSubmit" type="submit">验证并开启</button>
             </div>
         </form>
-        <p class="modal-note">初始密码由服务端配置，默认 <strong>8888</strong>。开启后仅在当前页面会话内有效，退出或关闭教师模式即恢复九科限制。</p>
+        <p class="modal-note">教师密码由服务端安全配置，不提供默认密码。开启后仅在当前页面会话内有效，退出或关闭教师模式即恢复九科限制。</p>
     </div>
 </div>
 

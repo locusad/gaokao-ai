@@ -1,0 +1,17 @@
+{
+  "name": "gaokao-ai-cloudflare",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "九科智问 · Cloudflare Workers 全托管后端（Workers AI）",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "build:pages": "node scripts/build-pages.mjs",
+    "deploy:pages": "node scripts/build-pages.mjs && cd pages && wrangler pages deploy ../pages-dist --project-name gaokao-ai-locusad --branch main --commit-dirty=true",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
+}

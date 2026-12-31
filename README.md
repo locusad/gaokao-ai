@@ -1,4 +1,10 @@
-# 九科智问 · 高中九科本地 AI 答疑
+# 九科智问 · 高中九科 AI 答疑
+
+> **Cloudflare 全托管在线版已部署**：<https://gaokao-ai-locusad.pages.dev/>
+>
+> 在线版不依赖本机，使用 **Cloudflare Pages（前端 + Pages Function）+ Workers AI**：GLM-4.7-Flash 负责范围审核，Llama 4 Scout 负责回答。在线版的教师密码由部署者另行设置（不使用下文本机版的默认 `8888`）；部署、配置和安全说明见 [cloudflare/README.md](cloudflare/README.md)。
+>
+> 下文介绍的是可本机运行的 **Java + Ollama 版**，两套实现共用同一份前端和 API 契约。
 
 一个可以在本机运行的在线问答机器人：**Java 17+ / Spring Boot 后端 + 纯 HTML/CSS/JS 前端 + Ollama 本地模型**。正常模式下只回答高中九科学习问题，所有越界请求统一返回：
 

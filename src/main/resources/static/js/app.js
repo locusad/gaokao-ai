@@ -374,7 +374,7 @@
         if (teacher) {
             eyebrow = '教师模式 · 自由问答';
             title = '现在，什么都可以问。';
-            description = '教师授权已开启，九科以外的知识、创作与日常问题都可以提问。回答仍由本地模型生成，请自行核对重要信息。';
+            description = '教师授权已开启，九科以外的知识、创作与日常问题都可以提问。回答仍由 AI 模型生成，请自行核对重要信息。';
             suggestions = TEACHER_SUGGESTIONS;
             note = '教师模式已开启：提问不受九科范围限制，关闭后立即恢复限制。';
         } else {
@@ -559,7 +559,7 @@
         }
         const pendingText = document.createElement('span');
         pendingText.className = 'pending-text';
-        pendingText.textContent = state.teacherMode ? '正在自由思考，请稍候…' : '本地模型正在思考，请稍候…';
+        pendingText.textContent = state.teacherMode ? '正在自由思考，请稍候…' : 'AI 正在思考，请稍候…';
         bubble.append(dots, pendingText);
 
         body.append(meta, bubble);
@@ -576,7 +576,9 @@
                 delimiters: [
                     { left: '\\[', right: '\\]', display: true },
                     { left: '\\(', right: '\\)', display: false },
-                    { left: '$$', right: '$$', display: true }
+                    { left: '$$', right: '$$', display: true },
+                    // GLM/Llama 常用 $...$ 表示行内公式；必须放在 $$ 之后，避免误匹配块级分隔符。
+                    { left: '$', right: '$', display: false }
                 ],
                 ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option'],
                 throwOnError: false,
@@ -993,7 +995,7 @@
                 data = parsed;
             }
         } catch (error) {
-            failure = { code: 'NETWORK_ERROR', message: '无法连接后端服务，请确认服务已启动后重试。' };
+            failure = { code: 'NETWORK_ERROR', message: '无法连接答疑服务，请检查网络后重试。' };
         }
 
         if (failure) {
@@ -1244,7 +1246,7 @@
         } catch (error) {
             state.isLoggingIn = false;
             setLoginBusy(false);
-            showLoginError('无法连接后端服务，请确认服务正在运行。');
+            showLoginError('无法连接答疑服务，请稍后重试。');
         }
     }
 
@@ -1345,7 +1347,7 @@
     }
 
     async function checkHealth() {
-        setModelStatus('checking', '正在检查本地模型…');
+        setModelStatus('checking', '正在检查模型…');
         try {
             const response = await fetch('/api/health', { cache: 'no-store' });
             const data = await readJson(response);
@@ -1354,14 +1356,14 @@
             }
             if (data.modelAvailable === true) {
                 state.modelAvailable = true;
-                setModelStatus('online', `本地模型已就绪 · ${data.model || '本地模型'}`);
+                setModelStatus('online', `云端模型已就绪 · ${data.model || 'AI 模型'}`);
             } else {
                 state.modelAvailable = false;
-                setModelStatus('offline', `本地模型未就绪 · ${data.model ? `请检查 ${data.model}` : '请检查 Ollama'}`);
+                setModelStatus('offline', `云端模型未就绪${data.model ? ` · ${data.model}` : ''}`);
             }
         } catch (error) {
             state.modelAvailable = false;
-            setModelStatus('offline', '无法获取本地模型状态');
+            setModelStatus('offline', '无法获取模型状态');
         }
     }
 
@@ -1379,7 +1381,7 @@
         els.heroSealChar.textContent = '…';
         els.emptyEyebrow.textContent = '连接暂时中断';
         els.emptyTitle.textContent = '无法连接到答疑服务';
-        els.emptyDesc.textContent = '请确认后端服务已启动（默认 http://localhost:8080），然后刷新页面重试。';
+        els.emptyDesc.textContent = '请检查网络连接，然后刷新页面重试。';
         els.suggestionGrid.replaceChildren();
         els.scopeNote.classList.remove('is-teacher');
         els.scopeNoteText.textContent = '服务恢复后，正常模式下的所有回答仍会经过九科范围审核。';
@@ -1392,9 +1394,9 @@
         els.subjectGrid.replaceChildren();
         els.moduleList.replaceChildren();
         els.moduleCount.textContent = '';
-        setModelStatus('offline', '无法连接后端服务');
+        setModelStatus('offline', '无法连接答疑服务');
         updateSendState();
-        toast('加载学科模块失败，请确认后端服务已启动。', 'error');
+        toast('加载学科模块失败，请检查网络后重试。', 'error');
     }
 
     function toast(message, kind) {
