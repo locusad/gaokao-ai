@@ -48,10 +48,10 @@ async function waitReady(p) {
     await p.waitForFunction(() => (document.getElementById('modelStatus')?.textContent || '').includes('就绪'), { timeout: 40000 });
 }
 async function assistantCount(p) {
-    return p.locator('.message.assistant:not(.pending) .assistant-bubble').count();
+    return p.locator('.message.assistant:not(.pending):not(.streaming) .assistant-bubble').count();
 }
 async function waitForNextAnswer(p, previousCount) {
-    await p.waitForFunction((count) => document.querySelectorAll('.message.assistant:not(.pending) .assistant-bubble').length > count && !document.querySelector('.message.pending'), previousCount, { timeout: 220000 });
+    await p.waitForFunction((count) => document.querySelectorAll('.message.assistant:not(.pending):not(.streaming) .assistant-bubble').length > count && !document.querySelector('.message.pending, .message.assistant.streaming'), previousCount, { timeout: 220000 });
 }
 
 await page.goto(base, { waitUntil: 'domcontentloaded' });
@@ -82,7 +82,7 @@ await page.locator('#sendButton').click();
 await page.waitForSelector('.message.user .message-image img', { timeout: 8000 });
 await page.waitForSelector('.message.pending .pending-text', { timeout: 8000 });
 const pendingText = await page.locator('.message.pending .pending-text').innerText();
-assert(pendingText.includes('正在识别题目并生成解析'), '发送后显示识别题目与解析中的等待状态');
+assert(pendingText.length > 0 && /识别|检查问题范围|组织讲解|连接/.test(pendingText), '发送后显示流式阶段提示（识别题目/检查范围/组织讲解等）');
 await waitForNextAnswer(page, 0);
 metrics.timingsMs.mathImage = now() - imageStart;
 const imageResult = await page.evaluate(() => ({

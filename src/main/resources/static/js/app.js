@@ -6,7 +6,7 @@
 
     const state = {
         ready: false,
-        features: { images: false, history: false },
+        features: { images: false, history: false, streaming: false },
         catalog: null,
         subjects: [],
         modulesById: new Map(),
@@ -38,7 +38,10 @@
         historyClearArmed: false,
         lightboxOpen: false,
         lightboxReturnFocus: null,
-        dragDepth: 0
+        dragDepth: 0,
+        streamingActive: false,
+        streamingMessage: null,
+        pendingLabel: ''
     };
 
     const els = {
@@ -109,6 +112,9 @@
         teacherError: $('teacherError'),
         teacherSubmit: $('teacherSubmit')
     };
+
+    const STREAM_RENDER_INTERVAL_MS = 55;
+    let streamRenderTimer = null;
 
     const TEACHER_SUGGESTIONS = [
         '用三个生活化的例子解释什么是通货膨胀。',
@@ -225,7 +231,8 @@
         state.lastModuleBySubject.set(initial.subjectId, initial.id);
         state.features = {
             images: Boolean(catalog.capabilities && catalog.capabilities.images),
-            history: Boolean(catalog.capabilities && catalog.capabilities.history)
+            history: Boolean(catalog.capabilities && catalog.capabilities.history),
+            streaming: Boolean(catalog.capabilities && catalog.capabilities.streaming)
         };
         state.ready = true;
         applyFeatureAvailability();
@@ -407,6 +414,10 @@
         state.conversationId = null;
         state.historyId = null;
         state.attachmentBusy = false;
+        state.streamingActive = false;
+        state.streamingMessage = null;
+        state.pendingLabel = '';
+        clearStreamingRenderTimer();
         clearAttachment();
         els.messageInput.value = '';
         adjustTextarea();
@@ -760,7 +771,7 @@
                 fragment.append(createAssistantMessage(message));
             }
         }
-        if (state.isSending) {
+        if (state.isSending && !state.streamingActive) {
             fragment.append(createPendingMessage());
         }
         els.messageList.replaceChildren(fragment);
@@ -890,8 +901,12 @@
 
     function createAssistantMessage(message) {
         const isTeacherAnswer = message.meta && message.meta.mode === 'teacher';
+        const isStreaming = Boolean(message.streaming);
         const article = document.createElement('article');
-        article.className = 'message assistant';
+        article.className = `message assistant${isStreaming ? ' streaming' : ''}`;
+        if (isStreaming) {
+            article.setAttribute('aria-busy', 'true');
+        }
 
         const avatar = document.createElement('div');
         avatar.className = 'message-avatar';
@@ -911,7 +926,7 @@
         meta.append(author, tag);
 
         const bubble = document.createElement('div');
-        bubble.className = `assistant-bubble markdown${isTeacherAnswer ? ' teacher-answer' : ''}`;
+        bubble.className = `assistant-bubble markdown${isTeacherAnswer ? ' teacher-answer' : ''}${isStreaming ? ' is-streaming' : ''}`;
         renderMarkdown(bubble, message.content);
         typesetMath(bubble);
 
@@ -954,11 +969,15 @@
         }
         const pendingText = document.createElement('span');
         pendingText.className = 'pending-text';
+        let fallbackLabel;
         if (pendingImage) {
-            pendingText.textContent = state.teacherMode ? '正在识别图片并思考，请稍候…' : '正在识别题目并生成解析，请稍候…';
+            fallbackLabel = state.teacherMode ? '正在识别图片并思考，请稍候…' : '正在识别题目并生成解析，请稍候…';
         } else {
-            pendingText.textContent = state.teacherMode ? '正在自由思考，请稍候…' : 'AI 正在思考，请稍候…';
+            fallbackLabel = state.teacherMode ? '正在自由思考，请稍候…' : 'AI 正在思考，请稍候…';
         }
+        const pendingLabel = state.pendingLabel || fallbackLabel;
+        pendingText.textContent = pendingLabel;
+        article.setAttribute('aria-label', state.pendingLabel || (pendingImage ? '九科助教正在识别题目并生成回答' : '九科助教正在生成回答'));
         bubble.append(dots, pendingText);
 
         body.append(meta, bubble);
@@ -1358,6 +1377,203 @@
         }
     }
 
+    function clearStreamingRenderTimer() {
+        if (streamRenderTimer !== null) {
+            window.clearTimeout(streamRenderTimer);
+            streamRenderTimer = null;
+        }
+    }
+
+    function streamingBubbleElement() {
+        return els.messageList.querySelector('.message.assistant.streaming .assistant-bubble');
+    }
+
+    function flushStreamingBubble() {
+        const message = state.streamingMessage;
+        if (!message) {
+            return;
+        }
+        let bubble = streamingBubbleElement();
+        if (!bubble) {
+            renderMessages();
+            bubble = streamingBubbleElement();
+            if (!bubble) {
+                return;
+            }
+        }
+        // renderMarkdown appends into a fresh bubble; during streaming we reuse the same bubble,
+        // so clear the previous partial render (including KaTeX nodes) before drawing the next frame.
+        bubble.replaceChildren();
+        // A chunk boundary can land in the middle of markdown syntax (for example a bare "##").
+        // Hide such a marker-only tail until the next chunk completes or the final done frame renders.
+        const displayContent = message.content.replace(/(^|\n)[ \t]*(?:#{1,6}|\*{1,3}|`{1,3}|_{1,3})[ \t]*$/, '$1');
+        renderMarkdown(bubble, displayContent);
+        typesetMath(bubble);
+        bubble.classList.add('is-streaming');
+        scrollToBottom('auto');
+    }
+
+    function scheduleStreamingRender() {
+        if (streamRenderTimer !== null) {
+            return;
+        }
+        streamRenderTimer = window.setTimeout(() => {
+            streamRenderTimer = null;
+            flushStreamingBubble();
+        }, STREAM_RENDER_INTERVAL_MS);
+    }
+
+    function onStreamPhase(event) {
+        if (!state.isSending || state.streamingActive) {
+            return;
+        }
+        if (typeof event.label !== 'string' || !event.label) {
+            return;
+        }
+        state.pendingLabel = event.label;
+        const pendingText = els.messageList.querySelector('.message.pending .pending-text');
+        const pendingArticle = els.messageList.querySelector('.message.pending');
+        if (pendingText) {
+            pendingText.textContent = state.pendingLabel;
+        }
+        if (pendingArticle) {
+            pendingArticle.setAttribute('aria-label', state.pendingLabel);
+        }
+    }
+
+    function onStreamRecognized(event) {
+        if (!state.isSending || state.streamingActive) {
+            return;
+        }
+        const recognized = normalizeRecognized(event.recognized);
+        if (!recognized || (!recognized.questionText && !recognized.figureDescription)) {
+            return;
+        }
+        const userMessage = [...state.messages].reverse().find((message) => message.role === 'user');
+        if (!userMessage || !userMessage.image) {
+            return;
+        }
+        userMessage.recognized = recognized;
+        userMessage.pendingRecognition = false;
+        renderMessages();
+        scrollToBottom('auto');
+    }
+
+    function onStreamDelta(text) {
+        if (!state.isSending || typeof text !== 'string' || !text) {
+            return;
+        }
+        if (!state.streamingActive || !state.streamingMessage) {
+            state.streamingActive = true;
+            state.pendingLabel = '';
+            // Even when OCR found no text (teacher image fallback), the image bubble must stop showing
+            // its recognition spinner once the answer itself starts streaming.
+            const pendingUserMessage = [...state.messages].reverse().find((message) => message.role === 'user');
+            if (pendingUserMessage && pendingUserMessage.image) {
+                pendingUserMessage.pendingRecognition = false;
+            }
+            const module = state.teacherMode ? null : activeModule();
+            state.streamingMessage = {
+                role: 'assistant',
+                content: text,
+                streaming: true,
+                meta: {
+                    mode: state.teacherMode ? 'teacher' : 'normal',
+                    subjectName: module ? module.subjectName : '',
+                    moduleName: module ? module.name : '',
+                    blocked: false
+                }
+            };
+            state.messages.push(state.streamingMessage);
+            renderMessages();
+            scrollToBottom('smooth');
+            return;
+        }
+        state.streamingMessage.content += text;
+        scheduleStreamingRender();
+    }
+
+    async function consumeChatStream(response, handlers) {
+        if (!response.body || typeof response.body.getReader !== 'function') {
+            const error = new Error('当前浏览器不支持流式读取，请更换浏览器后重试。');
+            error.code = 'STREAM_UNSUPPORTED';
+            throw error;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let donePayload = null;
+        const handleLine = (rawLine) => {
+            const line = rawLine.replace(/\r$/, '');
+            if (!line.startsWith('data:')) {
+                return;
+            }
+            const raw = line.slice(5).trim();
+            if (!raw) {
+                return;
+            }
+            let event;
+            try {
+                event = JSON.parse(raw);
+            } catch (parseFailure) {
+                const error = new Error('服务返回了无法识别的流式响应，请稍后重试。');
+                error.code = 'STREAM_PROTOCOL_ERROR';
+                throw error;
+            }
+            if (!event || typeof event !== 'object') {
+                return;
+            }
+            if (event.type === 'phase') {
+                handlers.onPhase(event);
+            } else if (event.type === 'recognized') {
+                handlers.onRecognized(event);
+            } else if (event.type === 'delta' && typeof event.text === 'string') {
+                handlers.onDelta(event.text);
+            } else if (event.type === 'done') {
+                donePayload = event;
+            } else if (event.type === 'error') {
+                const error = new Error(typeof event.message === 'string' && event.message
+                    ? event.message : '服务暂时无法回答，请稍后重试。');
+                error.code = typeof event.code === 'string' ? event.code : 'STREAM_ERROR';
+                error.status = Number.isFinite(event.status) ? event.status : 0;
+                throw error;
+            }
+        };
+        try {
+            while (true) {
+                const { value, done } = await reader.read();
+                if (done) {
+                    break;
+                }
+                buffer += decoder.decode(value, { stream: true });
+                let newlineIndex;
+                while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
+                    const line = buffer.slice(0, newlineIndex);
+                    buffer = buffer.slice(newlineIndex + 1);
+                    handleLine(line);
+                }
+            }
+            buffer += decoder.decode();
+            if (buffer.trim()) {
+                for (const line of buffer.split('\n')) {
+                    handleLine(line);
+                }
+            }
+        } finally {
+            try {
+                reader.releaseLock();
+            } catch (releaseFailure) {
+                // Stream already errored/cancelled; nothing to release.
+            }
+        }
+        if (!donePayload) {
+            const error = new Error('回答流提前结束，请稍后重试。');
+            error.code = 'STREAM_INCOMPLETE';
+            throw error;
+        }
+        return donePayload;
+    }
+
     async function onSubmit(event) {
         event.preventDefault();
         if (!state.ready || state.isSending || state.attachmentBusy) {
@@ -1383,7 +1599,11 @@
         }
 
         const modeBeforeRequest = state.teacherMode;
+        const useStream = Boolean(state.features.streaming);
         const headers = {};
+        if (useStream) {
+            headers.Accept = 'text/event-stream';
+        }
         let requestBody;
         if (attachment) {
             const form = new FormData();
@@ -1411,6 +1631,11 @@
         }
         state.messages.push(userMessage);
         state.isSending = true;
+        state.streamingActive = false;
+        state.streamingMessage = null;
+        state.pendingLabel = attachment
+            ? '正在上传并识别题目图片…'
+            : (state.teacherMode ? '正在连接自由问答…' : '正在连接九科助教…');
         els.messageInput.value = '';
         state.attachment = null;
         els.imageInput.value = '';
@@ -1424,51 +1649,84 @@
         let data = null;
         let failure = null;
         try {
-            const response = await fetch('/api/chat', {
+            const response = await fetch(useStream ? '/api/chat/stream' : '/api/chat', {
                 method: 'POST',
                 headers,
                 body: requestBody
             });
-            const parsed = await readJson(response);
             if (!response.ok) {
+                const parsed = await readJson(response);
                 failure = {
                     code: parsed && parsed.code ? parsed.code : 'REQUEST_FAILED',
                     message: parsed && typeof parsed.message === 'string'
                         ? parsed.message : `请求失败（HTTP ${response.status}），请稍后重试。`,
                     status: response.status
                 };
-            } else if (!parsed || typeof parsed.answer !== 'string' || !parsed.answer) {
-                failure = { code: 'INVALID_RESPONSE', message: '服务返回了无法识别的响应，请稍后重试。' };
+            } else if (useStream && !(response.headers.get('content-type') || '').toLowerCase().includes('text/event-stream')) {
+                // Defensive fallback if an intermediate proxy ever returns plain JSON for a stream request.
+                const parsed = await readJson(response);
+                if (parsed && typeof parsed.answer === 'string' && parsed.answer) {
+                    data = parsed;
+                } else {
+                    failure = { code: 'INVALID_RESPONSE', message: '服务返回了无法识别的响应，请稍后重试。' };
+                }
+            } else if (useStream) {
+                data = await consumeChatStream(response, {
+                    onPhase: onStreamPhase,
+                    onRecognized: onStreamRecognized,
+                    onDelta: onStreamDelta
+                });
             } else {
-                data = parsed;
+                const parsed = await readJson(response);
+                if (!parsed || typeof parsed.answer !== 'string' || !parsed.answer) {
+                    failure = { code: 'INVALID_RESPONSE', message: '服务返回了无法识别的响应，请稍后重试。' };
+                } else {
+                    data = parsed;
+                }
             }
         } catch (error) {
-            failure = { code: 'NETWORK_ERROR', message: '无法连接答疑服务，请检查网络后重试。' };
+            const hasCode = error && typeof error.code === 'string';
+            failure = {
+                code: hasCode ? error.code : 'NETWORK_ERROR',
+                message: hasCode && typeof error.message === 'string' && error.message
+                    ? error.message : '无法连接答疑服务，请检查网络后重试。',
+                status: error && Number.isFinite(error.status) ? error.status : 0
+            };
         }
 
         if (failure) {
             state.isSending = false;
+            state.streamingActive = false;
+            state.streamingMessage = null;
+            state.pendingLabel = '';
             updateSendState();
             handleSendFailure(failure, question, modeBeforeRequest, attachment);
             return;
         }
 
+        clearStreamingRenderTimer();
         if (attachment) {
             userMessage.recognized = normalizeRecognized(data.recognized);
             userMessage.pendingRecognition = false;
         }
         state.conversationId = typeof data.conversationId === 'string' && data.conversationId
             ? data.conversationId : state.conversationId;
-        state.messages.push({
-            role: 'assistant',
-            content: data.answer,
-            meta: {
-                mode: data.mode === 'teacher' ? 'teacher' : 'normal',
-                subjectName: data.subjectName || '',
-                moduleName: data.moduleName || '',
-                blocked: Boolean(data.blocked)
-            }
-        });
+        const assistantMeta = {
+            mode: data.mode === 'teacher' ? 'teacher' : 'normal',
+            subjectName: data.subjectName || '',
+            moduleName: data.moduleName || '',
+            blocked: Boolean(data.blocked)
+        };
+        if (state.streamingMessage) {
+            state.streamingMessage.content = data.answer;
+            state.streamingMessage.meta = assistantMeta;
+            delete state.streamingMessage.streaming;
+        } else {
+            state.messages.push({ role: 'assistant', content: data.answer, meta: assistantMeta });
+        }
+        state.streamingActive = false;
+        state.streamingMessage = null;
+        state.pendingLabel = '';
         await persistCurrentConversation();
         state.isSending = false;
         updateSendState();
@@ -1490,6 +1748,10 @@
     }
 
     function handleSendFailure(failure, originalQuestion, modeBeforeRequest, originalAttachment = null) {
+        clearStreamingRenderTimer();
+        state.streamingActive = false;
+        state.streamingMessage = null;
+        state.pendingLabel = '';
         if (failure.code === 'TEACHER_SESSION_EXPIRED') {
             leaveTeacherModeLocally();
             renderMessages();
@@ -1497,9 +1759,12 @@
             toast('教师授权已失效，已恢复九科限制，请重新输入密码。', 'error');
             return;
         }
-        const last = state.messages[state.messages.length - 1];
-        if (last && last.role === 'user') {
-            state.messages.pop();
+        // Remove the in-flight user turn and any partially streamed assistant bubble together.
+        for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+            if (state.messages[index].role === 'user') {
+                state.messages.splice(index);
+                break;
+            }
         }
         renderMessages();
         resetComposerAfterFailedSend(originalQuestion, originalAttachment);

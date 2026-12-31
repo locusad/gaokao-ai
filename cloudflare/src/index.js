@@ -23,6 +23,8 @@ const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_RECOGNIZED_CHARS = 5000;
 const MAX_FIGURE_DESCRIPTION_CHARS = 1800;
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const STREAM_CHUNK_CHARS = 10;
+const STREAM_CHUNK_DELAY_MS = 18;
 const MAX_LOGIN_FAILURES = 8;
 const LOGIN_FAILURE_WINDOW_MS = 10 * 60 * 1000;
 
@@ -112,7 +114,7 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
     return new Response(JSON.stringify(data), { status, headers });
 }
 
-function errorResponse(error) {
+function errorPayload(error) {
     if (error instanceof ApiError) {
         const body = { code: error.code, message: error.message };
         const headers = {};
@@ -120,13 +122,18 @@ function errorResponse(error) {
             body.retryAfterSeconds = error.retryAfterSeconds;
             headers["retry-after"] = String(error.retryAfterSeconds);
         }
-        return jsonResponse(body, error.status, headers);
+        return { status: error.status, body, headers };
     }
     if (error instanceof ModelUnavailableError) {
-        return jsonResponse({ code: "MODEL_UNAVAILABLE", message: error.message }, 503);
+        return { status: 503, body: { code: "MODEL_UNAVAILABLE", message: error.message }, headers: {} };
     }
     console.error("Unexpected worker error", error);
-    return jsonResponse({ code: "INTERNAL_ERROR", message: "服务暂时出现异常，请稍后重试。" }, 500);
+    return { status: 500, body: { code: "INTERNAL_ERROR", message: "服务暂时出现异常，请稍后重试。" }, headers: {} };
+}
+
+function errorResponse(error) {
+    const info = errorPayload(error);
+    return jsonResponse(info.body, info.status, info.headers);
 }
 
 // ---------------------------------------------------------------------------
@@ -698,6 +705,7 @@ async function handleCatalog(env) {
         capabilities: {
             images: true,
             history: true,
+            streaming: true,
         },
     });
 }
@@ -830,6 +838,169 @@ async function handleChat(request, env) {
     });
 }
 
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function splitStreamChunks(text, size = STREAM_CHUNK_CHARS) {
+    const chunks = [];
+    let index = 0;
+    while (index < text.length) {
+        let end = Math.min(text.length, index + size);
+        // Never cut a UTF-16 surrogate pair across two SSE delta frames.
+        if (end < text.length) {
+            const code = text.charCodeAt(end - 1);
+            if (code >= 0xd800 && code <= 0xdbff) end += 1;
+        }
+        chunks.push(text.slice(index, end));
+        index = end;
+    }
+    return chunks;
+}
+
+async function handleChatStream(request, env) {
+    // Validation and auth errors happen before the SSE response starts, so they keep normal JSON status codes.
+    const teacherMode = await resolveTeacherMode(env, request.headers.get("x-teacher-token") || "");
+    const { fields, image } = await readRequestBody(request);
+    const rawMessage = fields.message;
+    if (rawMessage !== undefined && rawMessage !== null && typeof rawMessage !== "string") {
+        throw new ApiError(400, "INVALID_REQUEST", "问题格式不正确。");
+    }
+    const note = typeof rawMessage === "string" ? rawMessage.trim() : "";
+    if (!image && !note) {
+        throw new ApiError(400, "INVALID_REQUEST", "问题不能为空。");
+    }
+    const limit = maxMessageLength(env);
+    if (note.length > limit) {
+        throw new ApiError(400, "MESSAGE_TOO_LONG", "问题过长，请控制在 " + limit + " 个字符以内。");
+    }
+    let module = null;
+    if (!teacherMode) {
+        module = MODULES.get(fields.moduleId);
+        if (!module) {
+            throw new ApiError(400, "INVALID_MODULE", "当前为正常模式，请选择有效的学科学习模块。");
+        }
+    }
+    const conversation = await resolveConversation(env, fields.conversationId, teacherMode);
+    const history = conversation.history;
+
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+        async start(controller) {
+            let closed = false;
+            const send = (payload) => {
+                if (closed) return;
+                controller.enqueue(encoder.encode("data: " + JSON.stringify(payload) + "\n\n"));
+            };
+            const phase = (name, label) => send({ type: "phase", phase: name, label });
+            try {
+                let recognized = null;
+                let imageAttachment = null;
+                let guardQuestion = note;
+                if (image) {
+                    phase("ocr", "正在识别图片中的题目…");
+                    const dataUrl = "data:" + image.mime + ";base64," + bytesToBase64(image.bytes);
+                    recognized = await recognizeImage(env, dataUrl);
+                    imageAttachment = { dataUrl, recognized, note };
+                    guardQuestion = formatImageContext(recognized, note);
+                    if (!teacherMode && !guardQuestion) {
+                        throw new ApiError(422, "IMAGE_UNREADABLE", "没能看清图片里的题目，请靠近、对焦并保证光线充足后重拍。");
+                    }
+                    if (!guardQuestion) {
+                        guardQuestion = "请解答图片中的题目。";
+                    }
+                    if (recognized && (recognized.questionText || recognized.figureDescription)) {
+                        // Share OCR with the UI early so the recognized-question card can be checked while later stages run.
+                        send({ type: "recognized", recognized });
+                    }
+                }
+
+                if (!teacherMode) {
+                    phase("gate", "正在检查问题范围…");
+                    const decision = await inspectQuestion(env, clipText(guardQuestion, 5000), history);
+                    if (!decision.allowed) {
+                        console.log("Normal mode blocked input:", decision.reason, module.id, guardQuestion.length);
+                        const conversationId = await encodeConversation(env, conversation);
+                        send({ type: "delta", text: REFUSAL });
+                        send({
+                            type: "done", conversationId, mode: MODE_NORMAL, moduleId: module.id,
+                            subjectName: module.subjectName, moduleName: module.name, blocked: true, answer: REFUSAL,
+                            ...(recognized ? { recognized } : {}),
+                        });
+                        return;
+                    }
+                }
+
+                phase("answer", teacherMode
+                    ? (image ? "正在结合图片组织解答…" : "正在思考并组织回答…")
+                    : (image ? "正在结合图片组织讲解…" : "正在组织讲解…"));
+                const rawAnswer = await complete(env, buildAnswerMessages(module, teacherMode, history, guardQuestion, imageAttachment), {
+                    maxTokens: 1800,
+                    temperature: 0.3,
+                    thinking: env.AI_ANSWER_THINKING === "true",
+                    model: answerModel(env),
+                });
+                let answer = stripThinking(rawAnswer).trim();
+                if (!answer) throw new ModelUnavailableError();
+
+                let blocked = false;
+                if (!teacherMode && answer !== REFUSAL) {
+                    phase("audit", "正在核对回答内容…");
+                    const inScope = await auditAnswer(env, module.subjectName, module.name, guardQuestion, history, answer);
+                    if (!inScope) {
+                        console.log("Normal mode blocked output:", module.id, answer.length);
+                        answer = REFUSAL;
+                        blocked = true;
+                    }
+                }
+
+                if (!blocked) {
+                    addExchange(conversation, recognized ? clipText(guardQuestion, 4000) : note, answer);
+                }
+                const conversationId = await encodeConversation(env, conversation);
+                const imageFields = recognized ? { recognized } : {};
+                const result = teacherMode
+                    ? { conversationId, mode: MODE_TEACHER, moduleId: null, subjectName: null, moduleName: null, blocked: false, answer, ...imageFields }
+                    : { conversationId, mode: MODE_NORMAL, moduleId: module.id, subjectName: module.subjectName, moduleName: module.name, blocked, answer, ...imageFields };
+
+                // IMPORTANT: normal-mode answer text is only sent after the output audit passed (or was replaced by REFUSAL).
+                // The SSE layer streams the already-audited text; it never exposes raw unaudited model output to the browser.
+                if (blocked || answer === REFUSAL) {
+                    send({ type: "delta", text: answer });
+                } else {
+                    for (const chunk of splitStreamChunks(answer)) {
+                        send({ type: "delta", text: chunk });
+                        await sleep(STREAM_CHUNK_DELAY_MS);
+                    }
+                }
+                send({ type: "done", ...result });
+            } catch (error) {
+                const info = errorPayload(error);
+                try {
+                    send({ type: "error", status: info.status, ...info.body });
+                } catch (sendError) {
+                    console.warn("Failed to send stream error event");
+                }
+            } finally {
+                closed = true;
+                try {
+                    controller.close();
+                } catch (error) {
+                    // Client may have disconnected; closing twice is harmless.
+                }
+            }
+        },
+    });
+    const headers = new Headers({
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        "connection": "keep-alive",
+        "x-accel-buffering": "no",
+        "x-content-type-options": "nosniff",
+    });
+    return new Response(stream, { status: 200, headers });
+}
+
 async function routeApi(request, env) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -846,6 +1017,10 @@ async function routeApi(request, env) {
     if (path === "/api/chat") {
         if (method !== "POST") throw new ApiError(405, "METHOD_NOT_ALLOWED", "不支持该请求方法。");
         return handleChat(request, env);
+    }
+    if (path === "/api/chat/stream") {
+        if (method !== "POST") throw new ApiError(405, "METHOD_NOT_ALLOWED", "不支持该请求方法。");
+        return handleChatStream(request, env);
     }
     if (path === "/api/teacher/login") {
         if (method !== "POST") throw new ApiError(405, "METHOD_NOT_ALLOWED", "不支持该请求方法。");
@@ -892,6 +1067,7 @@ export const __test = {
     formatImageContext,
     clipText,
     visionModel,
+    splitStreamChunks,
     signPayload,
     verifyPayload,
     secureEquals,

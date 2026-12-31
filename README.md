@@ -6,6 +6,8 @@
 >
 > **v1.2 在线版新能力**：① 正常模式对话自动保存在当前浏览器（IndexedDB），顶栏“记录”支持分组、搜索、恢复继续追问、删除与清空；② 输入区“传题”可拍照、选图、拖拽或粘贴题目图片，先识别题干与图形说明（KaTeX 排版），再给出分步解析。两项能力由在线目录的 `capabilities` 开启，**仅在线版提供**；本机 Java 版仍为文字对话 + 模块切换，历史保存在 JVM 内存。在线版实拍识题与历史界面见 [Cloudflare 说明](cloudflare/README.md)。
 >
+> **v1.3 在线版更新 · SSE 流式对话显示**：正常/教师模式回答改走 `POST /api/chat/stream`（`text/event-stream`）。等待时先显示当前阶段（“正在检查问题范围… / 正在识别图片中的题目… / 正在组织讲解… / 正在核对回答…”），回答通过 `delta` 事件逐段进入气泡并实时套用 Markdown/KaTeX；`done` 后落历史。**正常模式坚持输出审核通过后才向浏览器发送任何回答文本**（未通过则只流式发送固定拒答语），不是先露出未审核原文的“裸流”；本机 Java 版没有流式端点，共享前端按 `capabilities.streaming` 自动降级回原非流式 JSON 体验。
+>
 > 下文主要介绍可本机运行的 **Java + Ollama 版**，两套实现共用同一份前端和文字 API 契约。
 
 一个可以在本机运行的在线问答机器人：**Java 17+ / Spring Boot 后端 + 纯 HTML/CSS/JS 前端 + Ollama 本地模型**。正常模式下只回答高中九科学习问题，所有越界请求统一返回：
@@ -28,8 +30,9 @@
 - **输入区快捷切换模块**：输入框下方的学习模块标签是一个可点击按钮，点击后弹出“学科 + 学习模块”双栏切换面板；选择后侧栏、面包屑、输入提示、示例题和当前模块会一起切换，并自动开始新对话。支持键盘方向键、`Esc` 关闭和点击外部收起；教师模式下该入口自动禁用。
 - **在线版 v1.2 · 拍照识题并解析**：点击“传题”或直接粘贴/拖拽一张题目照片，浏览器压缩为最长边 ≤1600px 的 JPEG 上传。正常模式经“Qwen3.8-27B 视觉 OCR → GLM 输入审核 → Llama 4 Scout 结合原图解答 → GLM 输出审核”，教师模式用“OCR → 结合原图回答”；界面展示“识别出的题目”卡片供核对，解析中的公式由 KaTeX 渲染。越界图片先识别后固定拒答，识别不清时正常模式返回提示而不绕过审核。仅在线版可用。
 - **在线版 v1.2 · 本机历史对话**：正常模式每轮成功后自动写入 IndexedDB，保留图片预览、识别文字、问答、模块和会话令牌；顶栏“记录”抽屉按今天/昨天/更早分组，支持搜索、恢复并继续追问、二次确认删除、二次确认清空。最多 60 条、只在本浏览器、不跨设备同步；教师模式不保存；刷新/重开浏览器保留。
+- **在线版 v1.3 · SSE 流式显示**：`/api/chat/stream` 以 `phase / recognized / delta / done / error` 事件推送；回答文字分段到达并在现有气泡中逐帧重绘 Markdown 与 KaTeX，不再整块跳出；教师模式流式直接显示清理后的答案，仍不保存历史；正常模式先完成 Gate 与输出审核，审核通过后才分段下发，审核拦截只下发固定拒答；网络中断/错误会清除半截气泡并恢复文字与图片草稿。本机 Java 版自动降级为非流式。
 - **本地模型**：默认调用本机 Ollama 的 `qwen2.5:7b`，无需云端 API Key；模型名、地址和推理参数均可配置。
-- **可测试、可扩展**：61 项 Java 自动化测试；**在线版 17 项 Worker 测试**（含图片轮与 multipart 校验）；43 项 Playwright 历史/图片 UI 回归；72 项真实本地模型范围泛化用例；模块由注册表集中定义，新增模块只需改一处后端定义。
+- **可测试、可扩展**：61 项 Java 自动化测试；**在线版 23 项 Worker 测试**（含图片轮、multipart 校验与 SSE 流式契约/不泄露未审核文本）；43 项 Playwright 历史/图片 UI 回归；流式真实浏览器 E2E；72 项真实本地模型范围泛化用例；模块由注册表集中定义，新增模块只需改一处后端定义。
 
 ## 快速开始
 
@@ -211,7 +214,7 @@ python scripts/evaluate_scope.py --dataset testdata/holdout-cases.json \
 # 可选：真实浏览器冒烟（需要 Node.js + playwright-core + Edge/Chrome）
 PLAYWRIGHT_CORE_PATH=/path/to/playwright-core node scripts/ui-smoke.mjs
 
-# 在线版（v1.2）：Worker 契约测试无需网络/真实模型，最终 17/17 通过
+# 在线版（v1.3）：Worker 契约测试无需网络/真实模型，最终 23/23 通过
 cd cloudflare && npm test && npm run build:pages && cd ..
 
 # 可选：历史/图片 UI 回归（夹具数据、不调用真实模型；43 项断言通过；需要 playwright-core + Edge）
@@ -219,22 +222,32 @@ PLAYWRIGHT_CORE_PATH=/path/to/playwright-core TEACHER_PASSWORD=... node cloudfla
 
 # 可选：真实线上图片识别 + 历史追问 E2E（会消耗 Workers AI 免费额度与 1~3 分钟）
 PLAYWRIGHT_CORE_PATH=/path/to/playwright-core node cloudflare/test/ui-image-e2e.mjs
+
+# 可选：v1.3 真实线上流式显示 E2E（教师模式真实回答 + 正常模式硬规则拒答，需真实教师密码环境变量）
+PLAYWRIGHT_CORE_PATH=/path/to/playwright-core TEACHER_PASSWORD=... node cloudflare/test/ui-streaming-e2e.mjs
 ```
 
 本轮实测结果（2026-12-30，最终 JAR + 本机 Ollama `qwen2.5:7b`）：
 
-- **自动化测试**：61/61 通过，0 失败、0 错误；v1.2 共享前端改动后再次 `mvn test` 仍退出码 0。
+- **自动化测试**：61/61 通过，0 失败、0 错误；v1.2/v1.3 共享前端改动后再次 `mvn test` 仍退出码 0。
 - **开发评测集**：72/72 用例、75/75 turn 通过；允许类回答平均约 10 秒，拒绝类响应平均约 0.13 秒。
 - **留出集**：28/28 用例、30/30 turn 通过，未参与 Prompt 调优。
 - **真实浏览器冒烟**：桌面 1440×960 与移动端 390×844 的 10 组场景全部通过，无未处理 JS 异常。
 
 v1.2 在线版验收（2026-12-31，Cloudflare Pages + Workers AI，与上面本机成绩分开）：
 
-- **Worker 自动化测试**：17/17 通过（Node.js v24.22.3，假 AI 绑定）：原 12 项范围/教师/会话契约，加图片轮 OCR→Gate→Vision Answer→Audit 顺序、图片越界只走 OCR+Gate 并返回固定拒答、OCR JSON 解析、教师模式空 OCR 仍可答、multipart 类型/大小/缺模块校验；Java `mvn test` 仍为 61 项、退出码 0。
+- **Worker 自动化测试（v1.2 当时 17/17；v1.3 最终 23/23，见下）**：17/17 通过（Node.js v24.22.3，假 AI 绑定）：原 12 项范围/教师/会话契约，加图片轮 OCR→Gate→Vision Answer→Audit 顺序、图片越界只走 OCR+Gate 并返回固定拒答、OCR JSON 解析、教师模式空 OCR 仍可答、multipart 类型/大小/缺模块校验；Java `mvn test` 仍为 61 项、退出码 0。
 - **真实 HTTP 图片**：数学题图（`testdata/images/math-question.png`）返回 200、识别文字正确、解析含顶点坐标与区间最值推导，直接请求观测 57.13 秒；越界电影推荐图（`movie-question.png`）返回 200/`blocked=true`/固定拒答语，25.06 秒，响应仍带识别文字。
 - **真实 Edge 在线端到端**：用真实页面选择数学题图片并仅凭图片发送，观测 27.3 秒与 29.9 秒两次首答；识别卡片、KaTeX 公式、IndexedDB 历史、角标、刷新恢复、重新打开后同会话追问（19.2 秒/24.2 秒）、更新原记录为 2 个问题、新对话后恢复及大图查看均验证。真实图片首答时延波动很大，仅为采样、非 SLA。
 - **真实 Edge 交互/夹具回归**：`cloudflare/test/ui-feature-smoke.mjs` 在全新临时浏览器配置中预置 5 条记录（不调用模型），最终部署上 43 项断言全部通过：今天/昨天/更早分组、标题与摘要无原始 LaTeX 且保留负号、识别卡片/历史恢复 KaTeX、搜索、二次确认删除/清空、教师模式不保存历史、手机 390px 抽屉/图片/大图/上传预览/模块面板无横向溢出；全程无 pageerror 或 console.error。
 - 完整记录与已知限制（图片首答 27.3–57.1 秒、历史仅本机、知识正确性与 OCR 准确率未做全量评测等）见 [Cloudflare 在线版说明](cloudflare/README.md) 与 [测试用例与执行记录](docs/03-测试用例.md)。
+
+v1.3 在线版流式验收（2026-12-31，Cloudflare Pages + Workers AI）：
+
+- **Worker 自动化测试**：**23/23 通过**（新增 6 项：正常流 phase→多 delta→done、输出审核拒绝时原始模型文本绝不出现在 SSE 中且只发固定拒答、教师模式清理 `<think>` 后流式下发、图片轮流式含 OCR/recognized、流式校验 JSON 与模型故障 SSE error、UTF-16 代理对不被拆分）。Java `mvn test` 仍为 61 项全通过。
+- **真实线上 SSE（Node fetch 读流）**：教师流式问题首 delta 于 6.03 秒到、共 34 个 delta（333 字），`done` 于 6.56 秒；正常模式“解方程 x²−5x+6=0”依次收到 `gate`、`answer`、`audit` 阶段，**首个 delta 在 37.05 秒（审核阶段之后）**，共 82 个 delta（818 字，连接后与 `done.answer` 完全一致），`done` 于 38.53 秒。说明正常模式不是绕过审核直出，而是审核后的 SSE 分段显示；首字等待仍接近原总耗时。
+- **真实 Edge 流式 E2E**：`cloudflare/test/ui-streaming-e2e.mjs` 在最终部署上通过——教师模式长回答观察到 **17 次递增的流式长度（6→607 字，约 1.21 秒）**，等待阶段显示“正在连接自由问答… / 正在思考并组织回答…”，`done` 后只保留最终助手消息（612 字，完整收尾）；退出教师后正常模式硬规则拒答约 **259ms**、固定拒答逐字正确、本机历史数变为 1（教师流式对话未写入）；全程无 pageerror/console.error/失败请求。截图见 [cloudflare-streaming.png](docs/screenshots/cloudflare-streaming.png) 与 [cloudflare-streaming-done.png](docs/screenshots/cloudflare-streaming-done.png)。
+- **流式的边界**：这一版是“后端完成生成/审核 → SSE 分段展示审核后的文本”，不是把上层模型的原始 token 直接透传；正常模式首字延迟不因流式而明显下降，改善的是等待阶段可见性与回答展开过程。本机 Java 版没有流式端点，自动保持非流式。
 
 调优过程并非一次通过：开发集经历 70/72、71/72、72/72 三轮，误伤案例与修复记录在 [测试用例与执行记录](docs/03-测试用例.md)。开发集用于调优与回归，留出集用于检查对未见问法的泛化；两者都不构成对所有可能输入的绝对保证。
 
@@ -246,9 +259,11 @@ v1.2 在线版验收（2026-12-31，Cloudflare Pages + Workers AI，与上面本
 - [真实本地模型泛化评测报告（开发集）](docs/evaluation-report.md)
 - [留出集泛化报告](docs/holdout-report.md)
 - [开发评测数据集](testdata/scope-cases.json)、[留出数据集](testdata/holdout-cases.json)
-- 可选浏览器脚本：[scripts/ui-smoke.mjs](scripts/ui-smoke.mjs)、[cloudflare/test/ui-feature-smoke.mjs](cloudflare/test/ui-feature-smoke.mjs)、[cloudflare/test/ui-image-e2e.mjs](cloudflare/test/ui-image-e2e.mjs)
+- 可选浏览器脚本：[scripts/ui-smoke.mjs](scripts/ui-smoke.mjs)、[cloudflare/test/ui-feature-smoke.mjs](cloudflare/test/ui-feature-smoke.mjs)、[cloudflare/test/ui-image-e2e.mjs](cloudflare/test/ui-image-e2e.mjs)、[cloudflare/test/ui-streaming-e2e.mjs](cloudflare/test/ui-streaming-e2e.mjs)
 
 `docs/screenshots/` 下保留了本机版桌面/教师/手机截图，以及在线版首页、模块切换、v1.2 识题解析（`cloudflare-image-solution.png`）、历史抽屉（`cloudflare-history-drawer.png`）、历史恢复与大图/手机截图。历史抽屉的多记录截图使用 UI 回归夹具（`fixture-*`），用于展示分组、搜索与删除布局；真实在线图片会话截图来自真实模型验收。
+
+`docs/screenshots/` 还包含 v1.3 流式回答中/完成后截图（`cloudflare-streaming.png`、`cloudflare-streaming-done.png`）。
 
 ## 项目结构
 
@@ -258,10 +273,11 @@ gaokao-ai/
 ├─ README.md
 ├─ docs/                           方案规划 / 架构设计 / 测试用例 / 评测报告 / 截图
 ├─ cloudflare/                     在线版：Worker/Pages Function、生成数据、Wrangler 配置与测试
-│  ├─ src/index.js                 API/鉴权/签名会话/图片 OCR/Workers AI 管线
-│  ├─ test/worker.test.mjs         17 项假 AI 契约测试
+│  ├─ src/index.js                 API/鉴权/签名会话/图片 OCR/Workers AI 管线/SSE 流式端点
+│  ├─ test/worker.test.mjs         23 项假 AI 契约测试（含流式安全与错误）
 │  ├─ test/ui-feature-smoke.mjs    43 项浏览器历史/图片/手机回归（夹具，无真实模型）
-│  └─ test/ui-image-e2e.mjs        真实线上图片识题 + 历史端到端
+│  ├─ test/ui-image-e2e.mjs        真实线上图片识题 + 历史端到端
+│  └─ test/ui-streaming-e2e.mjs    真实线上流式回答/阶段/正常硬规则 E2E
 ├─ testdata/
 │  ├─ scope-cases.json             72 项开发/回归评测场景
 │  ├─ holdout-cases.json           28 项留出评测场景
@@ -331,6 +347,7 @@ GitHub Pages 只能托管静态文件，**不能运行本项目的 Java 后端�
 - **本机 Java 版**的会话历史保存在 JVM 内存中，单实例、重启即清空；页面刷新会新建对话。教师模式不跨刷新保留；本机版不提供拍照识题和持久化本机历史（这两项是在线版能力，由 `/api/catalog` 的 `capabilities` 开关控制）。
 - **在线版**历史只保存在当前浏览器 IndexedDB（最多 60 条、自动淘汰最旧、未加密、不跨设备同步），清除站点数据会丢失；教师模式不保存历史；`conversationId` 7 天过期后，旧记录仍可阅读但继续提问会开启新模型上下文（短期上下文仅最近 12 条、助手内容截断 3000 字）。移动端、共用设备与隐私注意事项见 [Cloudflare 说明](cloudflare/README.md)。
 - **在线版图片识题**每轮仅 1 张 JPG/PNG/WebP（客户端压缩 JPEG ≤1600px、服务端 ≤4MB），只做题目识别与解析辅助，不保证 OCR/答案全对；正常模式需要 4 次串行模型调用，真实观测首答 27.3–57.1 秒且免费额度消耗更高；教师模式 2 次。图片可能与识别文字一同进入当前轮模型及后续短期文字上下文，原始图片不写入 `conversationId`；公共或敏感图片请谨慎上传。
+- **在线版流式显示边界**：`/api/chat/stream` 在完整生成并完成正常模式输出审核后才通过 SSE 分段下发文本；教师模式不审核但仍等这一轮模型完整返回后分段显示。因此它提供逐步显示与阶段提示，不提供模型层面的原始 token 直出、不能减少正常模式首字等待，也没有“停止生成”按钮；中途断网/服务端错误会移除本轮半截回答并恢复草稿或图片预览。`text/event-stream` 读取依赖现代浏览器 `fetch` 流与 `TextDecoder`；本机 Java 版自动使用原非流式接口。
 - 前端 Markdown 渲染器为自带的轻量安全实现，支持常用标题、列表、表格、引用、行内格式、代码块、链接及 KaTeX 公式，不支持完整 CommonMark 扩展或图表语法。
 - 内置只读的 KaTeX 用于数学公式排版（MIT 许可证，见 [vendor/katex/LICENSE](src/main/resources/static/vendor/katex/LICENSE)）；其他第三方依赖见 Maven 的传递依赖。
 

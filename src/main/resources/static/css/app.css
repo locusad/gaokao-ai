@@ -3876,3 +3876,42 @@ a:focus-visible {
         animation: none !important;
     }
 }
+
+
+/* ================================ v1.3 SSE 流式回答 ================================ */
+
+.message.assistant.streaming .assistant-bubble {
+    border-color: rgba(185, 138, 74, 0.28);
+    box-shadow: 0 22px 46px -36px rgba(16, 43, 40, 0.35), inset 0 0 0 1px rgba(230, 181, 102, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+.message.assistant.streaming .message-meta::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    margin-left: 1px;
+    border-radius: 50%;
+    background: var(--gold-deep);
+    box-shadow: 0 0 0 3px rgba(185, 138, 74, 0.12);
+    animation: stream-pulse 1.05s ease-in-out infinite;
+}
+
+@keyframes stream-pulse {
+    0%,
+    100% {
+        opacity: 0.35;
+        transform: scale(0.9);
+    }
+
+    50% {
+        opacity: 1;
+        transform: scale(1.05);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .message.assistant.streaming .message-meta::after {
+        animation: none !important;
+        opacity: 0.9;
+    }
+}

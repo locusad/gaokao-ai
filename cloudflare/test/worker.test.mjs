@@ -75,6 +75,36 @@ async function callForm(env, formData, headers = {}) {
     return { status: response.status, headers: response.headers, data: text ? JSON.parse(text) : null };
 }
 
+function parseSseEvents(text) {
+    const events = [];
+    for (const block of text.split("\n\n")) {
+        const data = block.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
+        if (data) events.push(JSON.parse(data));
+    }
+    return events;
+}
+
+async function callStream(env, { body, formData, headers = {} } = {}) {
+    const requestHeaders = new Headers({ accept: "text/event-stream", ...headers });
+    let payload;
+    if (formData) {
+        payload = formData;
+    } else if (body !== undefined) {
+        requestHeaders.set("content-type", "application/json");
+        payload = typeof body === "string" ? body : JSON.stringify(body);
+    }
+    const response = await worker.fetch(new Request("https://gaokao.test/api/chat/stream", {
+        method: "POST", headers: requestHeaders, body: payload,
+    }), env);
+    const text = await response.text();
+    const contentType = response.headers.get("content-type") || "";
+    return {
+        status: response.status, headers: response.headers, contentType, text,
+        events: contentType.includes("text/event-stream") ? parseSseEvents(text) : [],
+        data: contentType.includes("application/json") && text ? JSON.parse(text) : null,
+    };
+}
+
 test("health and catalog expose the original frontend contract without prompt leakage", async () => {
     const { env } = makeEnv();
     const health = await call(env, "/api/health");
@@ -89,7 +119,7 @@ test("health and catalog expose the original frontend contract without prompt le
     assert.equal(catalog.data.subjects.flatMap((s) => s.modules).length, 24);
     assert.equal(catalog.data.maxMessageLength, 4000);
     assert.equal(catalog.data.teacherSessionMinutes, 120);
-    assert.deepEqual(catalog.data.capabilities, { images: true, history: true });
+    assert.deepEqual(catalog.data.capabilities, { images: true, history: true, streaming: true });
     assert.equal(JSON.stringify(catalog.data).includes('"prompt"'), false);
     assert.equal(catalog.data.subjects.flatMap((s) => s.modules).every((m) => m.prompt === undefined), true);
 });
@@ -454,4 +484,146 @@ test("OCR response parsing tolerates fences, thinking tags and fallback plain te
         __test.formatImageContext({ questionText: "题目正文", figureDescription: "图形说明" }, "我的补充"),
         "【识别出的题目文字】\n题目正文\n\n【图形/图表说明】\n图形说明\n\n【用户的补充说明】\n我的补充",
     );
+});
+
+
+test("normal streaming endpoint emits phases, multiple audited deltas and done with session state", async () => {
+    const answer = "先配方，再求顶点坐标，最后比较区间端点的函数值，得到最小值与最大值。";
+    const { env, calls } = makeEnv({ gate: () => true, audit: () => true, answer: () => answer });
+    const result = await callStream(env, { body: { moduleId: "math-homework", message: "求二次函数的最值。" } });
+    assert.equal(result.status, 200);
+    assert.match(result.contentType, /^text\/event-stream; charset=utf-8/i);
+    assert.equal(result.headers.get("cache-control"), "no-cache, no-transform");
+    assert.equal(result.headers.get("x-accel-buffering"), "no");
+    assert.deepEqual(result.headers.get("content-type"), "text/event-stream; charset=utf-8");
+    assert.deepEqual(result.headers.get("cache-control"), "no-cache, no-transform");
+
+    const types = result.events.map((event) => event.type);
+    const phases = result.events.filter((event) => event.type === "phase");
+    assert.deepEqual(phases.map((event) => event.phase), ["gate", "answer", "audit"]);
+    assert.match(phases.find((event) => event.phase === "answer").label, /正在组织讲解/);
+    const deltas = result.events.filter((event) => event.type === "delta");
+    assert.ok(deltas.length >= 2, "a long audited answer should be split into multiple SSE chunks");
+    assert.equal(deltas.map((event) => event.text).join(""), answer);
+    assert.ok(types.lastIndexOf("phase") < types.indexOf("delta"), "all stage phases must precede the first answer delta");
+    assert.ok(types.indexOf("audit") < types.indexOf("delta"), "audit phase precedes answer deltas");
+    assert.equal(types.at(-1), "done");
+    const done = result.events.at(-1);
+    assert.equal(done.answer, answer);
+    assert.equal(done.blocked, false);
+    assert.equal(done.mode, "normal");
+    assert.equal(done.subjectName, "数学");
+    assert.equal(calls.length, 3, "sync guard pipeline: Gate, Answer, Audit");
+    const payload = await __test.verifyPayload(env, "gaokao-conversation-v1", done.conversationId);
+    assert.equal(payload.history.length, 2);
+    assert.equal(payload.history[1].content, answer);
+});
+
+test("normal streaming output audit block never emits raw model text or stores the exchange", async () => {
+    const rawAnswer = "这是未经输出审核的跑题内容，绝不能出现在流里。";
+    const { env, calls } = makeEnv({ gate: () => true, audit: () => false, answer: () => rawAnswer });
+    const result = await callStream(env, { body: { moduleId: "math-homework", message: "求解一道数学题。" } });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.events.filter((event) => event.type === "phase").map((event) => event.phase), ["gate", "answer", "audit"]);
+    const deltas = result.events.filter((event) => event.type === "delta");
+    assert.equal(deltas.length, 1);
+    assert.equal(deltas[0].text, REFUSAL);
+    assert.equal(result.text.includes(rawAnswer), false, "the raw answer must never cross the SSE boundary");
+    const done = result.events.at(-1);
+    assert.equal(done.type, "done");
+    assert.equal(done.blocked, true);
+    assert.equal(done.answer, REFUSAL);
+    assert.equal(calls.length, 3);
+    const payload = await __test.verifyPayload(env, "gaokao-conversation-v1", done.conversationId);
+    assert.equal(payload.history.length, 0, "blocked output is not stored in signed server history");
+});
+
+test("teacher streaming bypasses scope guard and streams cleaned answer chunks", async () => {
+    const answer = "光年是天文学中计量天体距离的单位，表示光在真空中沿直线传播一年的距离。";
+    const { env, calls } = makeEnv({ answer: () => "<think>内部的推理不应展示</think>" + answer });
+    const login = await call(env, "/api/teacher/login", {
+        method: "POST", headers: { "cf-connecting-ip": "203.0.113.96" }, body: { password: TEACHER_PASSWORD },
+    });
+    assert.equal(login.status, 200);
+    calls.length = 0;
+    const result = await callStream(env, {
+        body: { message: "用一句话解释光年。", moduleId: null }, headers: { "X-Teacher-Token": login.data.token },
+    });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.events.filter((event) => event.type === "phase").map((event) => event.phase), ["answer"]);
+    const deltas = result.events.filter((event) => event.type === "delta");
+    assert.ok(deltas.length >= 2);
+    assert.equal(deltas.map((event) => event.text).join(""), answer);
+    assert.equal(result.text.includes("内部的推理"), false, "thinking content is removed before SSE streaming");
+    const done = result.events.at(-1);
+    assert.equal(done.mode, "teacher");
+    assert.equal(done.blocked, false);
+    assert.equal(done.answer, answer);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].inputs.messages[0].content, /自由问答模式/);
+    const payload = await __test.verifyPayload(env, "gaokao-conversation-v1", done.conversationId);
+    assert.equal(payload.mode, "teacher");
+    assert.equal(payload.history.length, 2);
+});
+
+test("image streaming shares OCR, emits recognized early, then phases and audited answer", async () => {
+    const answer = "函数配方后顶点坐标为 (2,-1)，区间最小值为 -1，最大值为 3。";
+    const { env, calls } = makeEnv({ gate: () => true, audit: () => true, answer: () => answer });
+    const form = imageForm({ moduleId: "math-homework" });
+    const result = await callStream(env, { formData: form });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.events.filter((event) => event.type === "phase").map((event) => event.phase), ["ocr", "gate", "answer", "audit"]);
+    const recognized = result.events.find((event) => event.type === "recognized");
+    assert.match(recognized.recognized.questionText, /已知函数 f/);
+    const types = result.events.map((event) => event.type);
+    assert.ok(types.indexOf("recognized") < types.indexOf("delta"));
+    assert.ok(types.lastIndexOf("phase") < types.indexOf("delta"));
+    const deltas = result.events.filter((event) => event.type === "delta");
+    assert.equal(deltas.map((event) => event.text).join(""), answer);
+    const done = result.events.at(-1);
+    assert.equal(done.type, "done");
+    assert.equal(done.answer, answer);
+    assert.equal(done.recognized.questionText, "已知函数 f(x)=x²-4x+3，求它的顶点坐标和最小值。");
+    assert.equal(calls.length, 4, "OCR + Gate + Vision Answer + Audit");
+    assert.equal(calls[0].model, "@cf/qwen/qwen3.8-27b");
+    const payload = await __test.verifyPayload(env, "gaokao-conversation-v1", done.conversationId);
+    assert.equal(payload.history.length, 2);
+    assert.match(payload.history[0].content, /已知函数 f/);
+});
+
+test("stream validation stays JSON while mid-stream model failures emit an SSE error event", async () => {
+    const { env } = makeEnv();
+    const missingModule = await callStream(env, { body: { message: "求解一道数学题。" } });
+    assert.equal(missingModule.status, 400);
+    assert.match(missingModule.contentType, /^application\/json/);
+    assert.equal(missingModule.data.code, "INVALID_MODULE");
+    assert.equal(missingModule.events.length, 0);
+
+    const badToken = await callStream(env, { body: { message: "自由提问。" }, headers: { "X-Teacher-Token": "not.a.valid-token" } });
+    assert.equal(badToken.status, 401);
+    assert.match(badToken.contentType, /^application\/json/);
+    assert.equal(badToken.data.code, "TEACHER_SESSION_EXPIRED");
+
+    const getResponse = await worker.fetch(new Request("https://gaokao.test/api/chat/stream", { method: "GET" }), env);
+    assert.equal(getResponse.status, 405);
+
+    env.AI.run = async () => { throw new Error("simulated streaming outage"); };
+    const failed = await callStream(env, { body: { moduleId: "math-homework", message: "求解一道数学题。" } });
+    assert.equal(failed.status, 200);
+    assert.match(failed.contentType, /^text\/event-stream/);
+    assert.equal(failed.events.some((event) => event.type === "delta"), false);
+    assert.equal(failed.events.some((event) => event.type === "done"), false);
+    const errorEvent = failed.events.at(-1);
+    assert.equal(errorEvent.type, "error");
+    assert.equal(errorEvent.code, "MODEL_UNAVAILABLE");
+    assert.equal(errorEvent.status, 503);
+    assert.equal(typeof errorEvent.message, "string");
+});
+
+test("splitStreamChunks keeps full text and never splits surrogate pairs", () => {
+    const text = "数学😀物理🧪化学";
+    const chunks = __test.splitStreamChunks(text, 2);
+    assert.equal(chunks.join(""), text);
+    assert.ok(chunks.every((chunk) => !/[\ud800-\udbff]$/.test(chunk)), "no chunk may end on a lone high surrogate");
+    assert.equal(__test.splitStreamChunks("").length, 0);
 });
