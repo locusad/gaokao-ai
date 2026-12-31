@@ -1505,27 +1505,334 @@ a:focus-visible {
     margin-top: 8px;
 }
 
+.composer-module-wrap {
+    position: relative;
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 48%;
+}
+
 .composer-module {
     display: inline-flex;
     align-items: center;
-    flex-shrink: 1;
-    max-width: 44%;
-    height: 26px;
-    padding: 0 10px;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    height: 28px;
+    padding: 0 9px 0 10px;
     overflow: hidden;
+    border: 1px solid transparent;
     border-radius: 999px;
     background: rgba(23, 60, 55, 0.06);
     color: var(--ink-700);
+    font-family: inherit;
     font-size: 11px;
     font-weight: 650;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.composer-module:hover:not(:disabled) {
+    border-color: rgba(23, 60, 55, 0.12);
+    background: rgba(23, 60, 55, 0.105);
+    color: var(--ink-900);
+}
+
+.composer-module[aria-expanded="true"] {
+    border-color: var(--ink-800);
+    background: var(--ink-800);
+    color: #fffdf7;
+    box-shadow: 0 8px 18px -10px rgba(16, 43, 40, 0.55);
+}
+
+.composer-module:focus-visible {
+    outline: 2px solid var(--ink-700);
+    outline-offset: 2px;
+}
+
+.composer-module:disabled {
+    cursor: default;
+}
+
+.composer-module-dot {
+    flex-shrink: 0;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.55;
+}
+
+.composer-module-text {
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    transition: background 0.22s ease, color 0.22s ease;
+}
+
+.composer-module-chevron {
+    flex-shrink: 0;
+    width: 13px;
+    height: 13px;
+    opacity: 0.65;
+    transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.composer-module[aria-expanded="true"] .composer-module-chevron {
+    opacity: 0.95;
+    transform: rotate(180deg);
+}
+
+.composer-module:disabled .composer-module-chevron {
+    display: none;
 }
 
 .composer.teacher-mode .composer-module {
     background: #f4e2bd;
     color: #74511e;
+}
+
+/* 输入区学习模块快捷切换弹层 */
+.composer-module-menu {
+    position: absolute;
+    bottom: calc(100% + 14px);
+    left: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    width: min(560px, calc(100vw - 48px));
+    overflow: hidden;
+    border: 1px solid rgba(23, 60, 55, 0.14);
+    border-radius: 20px;
+    background: linear-gradient(165deg, #fffdf8 0%, #f8f4e9 100%);
+    box-shadow: 0 32px 72px -28px rgba(8, 34, 31, 0.52), 0 12px 26px -20px rgba(8, 34, 31, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    transform-origin: left bottom;
+    animation: composer-menu-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.composer-module-menu-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-shrink: 0;
+    gap: 14px;
+    padding: 16px 16px 13px 20px;
+    border-bottom: 1px solid rgba(23, 60, 55, 0.08);
+}
+
+.composer-menu-title {
+    margin: 0;
+    color: var(--ink-900);
+    font-family: var(--font-serif);
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    line-height: 1.35;
+}
+
+.composer-menu-desc {
+    margin: 3px 0 0;
+    color: var(--ink-500);
+    font-size: 11px;
+    line-height: 1.55;
+}
+
+.composer-menu-close {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(23, 60, 55, 0.06);
+    color: var(--ink-500);
+    cursor: pointer;
+    transition: background 0.18s ease, color 0.18s ease;
+}
+
+.composer-menu-close:hover {
+    background: rgba(23, 60, 55, 0.12);
+    color: var(--ink-800);
+}
+
+.composer-menu-close:focus-visible {
+    outline: 2px solid var(--ink-700);
+    outline-offset: 2px;
+}
+
+.composer-menu-close svg {
+    width: 14px;
+    height: 14px;
+}
+
+.composer-module-menu-body {
+    display: flex;
+    flex: 1;
+    min-height: 190px;
+    height: min(365px, calc(100dvh - 300px));
+}
+
+.composer-module-subjects {
+    display: flex;
+    flex: 0 0 132px;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 0;
+    padding: 11px 9px 13px;
+    overflow-y: auto;
+    border-right: 1px solid rgba(23, 60, 55, 0.075);
+    background: rgba(23, 60, 55, 0.035);
+    scrollbar-width: thin;
+}
+
+.composer-subject-option {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 9px;
+    border: 1px solid transparent;
+    border-radius: 11px;
+    background: transparent;
+    color: var(--ink-600);
+    font-size: 12.5px;
+    font-weight: 650;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.composer-subject-option:hover {
+    background: rgba(23, 60, 55, 0.055);
+    color: var(--ink-900);
+}
+
+.composer-subject-option[aria-pressed="true"] {
+    border-color: rgba(23, 60, 55, 0.1);
+    background: #fffdf8;
+    color: var(--ink-900);
+    box-shadow: 0 5px 14px -10px rgba(16, 43, 40, 0.35);
+}
+
+.composer-subject-option:focus-visible,
+.composer-module-option:focus-visible {
+    outline: 2px solid var(--ink-700);
+    outline-offset: 1px;
+}
+
+.composer-subject-badge {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    background: var(--subject-color, var(--ink-700));
+    color: #fffdf8;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.composer-subject-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.composer-module-options {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    min-height: 0;
+    padding: 11px 11px 13px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.composer-options-heading {
+    flex-shrink: 0;
+    margin: 2px 0 3px;
+    padding: 0 7px;
+    color: var(--ink-400);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    line-height: 1.6;
+}
+
+.composer-module-option {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    align-items: flex-start;
+    gap: 3px;
+    width: 100%;
+    padding: 10px 34px 11px 12px;
+    border: 1px solid transparent;
+    border-radius: 13px;
+    background: transparent;
+    color: var(--ink-800);
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.composer-module-option:hover {
+    border-color: rgba(23, 60, 55, 0.09);
+    background: rgba(23, 60, 55, 0.055);
+}
+
+.composer-module-option[aria-current="true"] {
+    border-color: rgba(23, 60, 55, 0.14);
+    background: rgba(23, 60, 55, 0.075);
+}
+
+.composer-option-name {
+    color: var(--ink-900);
+    font-size: 13.5px;
+    font-weight: 700;
+    line-height: 1.45;
+}
+
+.composer-option-desc {
+    color: var(--ink-500);
+    font-size: 11px;
+    line-height: 1.55;
+}
+
+.composer-option-check {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    color: var(--ink-700);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+@keyframes composer-menu-in {
+    from {
+        opacity: 0;
+        transform: translateY(8px) scale(0.985);
+    }
+
+    to {
+        opacity: 1;
+        transform: none;
+    }
 }
 
 .composer-hints {
@@ -2295,11 +2602,95 @@ a:focus-visible {
         margin-top: 7px;
     }
 
+    .composer-module-wrap {
+        max-width: 52%;
+    }
+
     .composer-module {
-        max-width: 48%;
-        height: 24px;
-        padding: 0 8px;
+        height: 25px;
+        padding: 0 7px 0 8px;
+        gap: 5px;
         font-size: 10.5px;
+    }
+
+    .composer-module-chevron {
+        width: 12px;
+        height: 12px;
+    }
+
+    .composer-module-menu {
+        width: min(560px, calc(100vw - 32px));
+        border-radius: 18px;
+    }
+
+    .composer-module-menu-head {
+        gap: 10px;
+        padding: 13px 12px 11px 15px;
+    }
+
+    .composer-menu-title {
+        font-size: 16px;
+    }
+
+    .composer-menu-desc {
+        font-size: 10px;
+    }
+
+    .composer-module-menu-body {
+        height: min(330px, calc(100dvh - 280px));
+        min-height: 180px;
+    }
+
+    .composer-module-subjects {
+        flex-basis: 104px;
+        gap: 2px;
+        padding: 8px 6px 10px;
+    }
+
+    .composer-subject-option {
+        gap: 6px;
+        padding: 7px 6px;
+        border-radius: 9px;
+        font-size: 11.5px;
+    }
+
+    .composer-subject-badge {
+        width: 21px;
+        height: 21px;
+        border-radius: 7px;
+        font-size: 10px;
+    }
+
+    .composer-module-options {
+        gap: 4px;
+        padding: 8px 8px 10px;
+    }
+
+    .composer-options-heading {
+        padding: 0 5px;
+        font-size: 9.5px;
+        letter-spacing: 0.06em;
+    }
+
+    .composer-module-option {
+        gap: 2px;
+        padding: 8px 26px 9px 9px;
+        border-radius: 11px;
+    }
+
+    .composer-option-name {
+        font-size: 12.5px;
+    }
+
+    .composer-option-desc {
+        font-size: 10.5px;
+        line-height: 1.5;
+    }
+
+    .composer-option-check {
+        top: 9px;
+        right: 9px;
+        font-size: 12px;
     }
 
     .composer-hints {

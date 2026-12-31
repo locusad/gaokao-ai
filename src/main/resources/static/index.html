@@ -142,7 +142,32 @@
                 <label class="visually-hidden" for="messageInput">输入你的问题</label>
                 <textarea id="messageInput" rows="1" maxlength="4000" placeholder="输入数学题，或描述你卡住的地方…" aria-label="输入你的问题"></textarea>
                 <div class="composer-bottom">
-                    <span class="composer-module" id="composerModule">数学 · 习题解答</span>
+                    <div class="composer-module-wrap">
+                        <button class="composer-module" id="composerModule" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="composerModuleMenu" aria-label="切换学习模块" title="切换学习模块">
+                            <span class="composer-module-dot" aria-hidden="true"></span>
+                            <span class="composer-module-text" id="composerModuleText">数学 · 习题解答</span>
+                            <svg class="composer-module-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="m7 10 5 5 5-5"/>
+                            </svg>
+                        </button>
+                        <div class="composer-module-menu" id="composerModuleMenu" role="dialog" aria-modal="false" aria-label="切换学习模块" hidden>
+                            <div class="composer-module-menu-head">
+                                <div>
+                                    <p class="composer-menu-title">切换学习模块</p>
+                                    <p class="composer-menu-desc">选择学科与模块，开启新的解答思路</p>
+                                </div>
+                                <button class="composer-menu-close" id="composerModuleClose" type="button" aria-label="关闭模块切换">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                                        <path d="M6 6l12 12M18 6 6 18"/>
+                                    </svg>
+                                </button>
+                            </div>
+                            <div class="composer-module-menu-body">
+                                <div class="composer-module-subjects" id="composerModuleSubjects" role="group" aria-label="选择学科"></div>
+                                <div class="composer-module-options" id="composerModuleOptions" role="group" aria-label="选择学习模块"></div>
+                            </div>
+                        </div>
+                    </div>
                     <span class="composer-hints">
                         <span class="char-count" id="charCount">0/4000</span>
                         <span class="hint-sep">·</span>

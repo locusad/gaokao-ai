@@ -23,7 +23,9 @@
         sidebarOpen: false,
         modalReturnFocus: null,
         modalHideTimer: null,
-        modelAvailable: null
+        modelAvailable: null,
+        moduleMenuOpen: false,
+        moduleMenuSubjectId: null
     };
 
     const els = {
@@ -57,6 +59,11 @@
         chatForm: $('chatForm'),
         messageInput: $('messageInput'),
         composerModule: $('composerModule'),
+        composerModuleText: $('composerModuleText'),
+        composerModuleMenu: $('composerModuleMenu'),
+        composerModuleSubjects: $('composerModuleSubjects'),
+        composerModuleOptions: $('composerModuleOptions'),
+        composerModuleClose: $('composerModuleClose'),
         charCount: $('charCount'),
         sendButton: $('sendButton'),
         toastRegion: $('toastRegion'),
@@ -118,6 +125,11 @@
         els.modalCancel.addEventListener('click', () => closeTeacherModal());
         els.teacherLoginForm.addEventListener('submit', onTeacherLoginSubmit);
         els.togglePassword.addEventListener('click', togglePasswordVisibility);
+        els.composerModule.addEventListener('click', onComposerModuleClick);
+        els.composerModuleClose.addEventListener('click', () => closeModuleMenu(true));
+        els.composerModuleMenu.addEventListener('keydown', onModuleMenuKeydown);
+        els.composerModuleMenu.addEventListener('focusout', onModuleMenuFocusOut);
+        document.addEventListener('click', onDocumentClick);
         els.teacherPassword.addEventListener('input', () => {
             if (els.teacherError.textContent) {
                 clearLoginError();
@@ -286,6 +298,7 @@
         if (!module) {
             return;
         }
+        closeModuleMenu(false);
         const changed = state.activeModuleId !== moduleId || state.activeSubjectId !== module.subjectId;
         state.activeModuleId = module.id;
         state.activeSubjectId = module.subjectId;
@@ -309,6 +322,7 @@
             toast('请等待当前回答完成后再开始新对话。', 'info');
             return;
         }
+        closeModuleMenu(false);
         state.messages = [];
         state.conversationId = null;
         els.messageInput.value = '';
@@ -320,24 +334,229 @@
         els.messageInput.focus();
     }
 
+    // ================================ 输入区模块快捷切换 ================================
+
+    function moduleMenuWrap() {
+        return els.composerModule.closest('.composer-module-wrap');
+    }
+
+    function onComposerModuleClick(event) {
+        event.stopPropagation();
+        if (!state.ready || state.teacherMode) {
+            return;
+        }
+        if (state.isSending) {
+            toast('请等待当前回答完成后再切换模块。', 'info');
+            return;
+        }
+        if (state.moduleMenuOpen) {
+            closeModuleMenu(true);
+        } else {
+            openModuleMenu();
+        }
+    }
+
+    function openModuleMenu() {
+        if (!state.ready || state.teacherMode || state.isSending) {
+            return;
+        }
+        state.moduleMenuOpen = true;
+        state.moduleMenuSubjectId = state.activeSubjectId;
+        els.composerModuleMenu.hidden = false;
+        els.composerModule.setAttribute('aria-expanded', 'true');
+        renderComposerModuleMenu();
+        window.requestAnimationFrame(() => {
+            if (!state.moduleMenuOpen) {
+                return;
+            }
+            const target = els.composerModuleOptions.querySelector('.composer-module-option[aria-current="true"]')
+                || els.composerModuleOptions.querySelector('.composer-module-option')
+                || els.composerModuleSubjects.querySelector('.composer-subject-option[aria-pressed="true"]')
+                || els.composerModuleClose;
+            if (target) {
+                target.focus({ preventScroll: true });
+            }
+        });
+    }
+
+    function closeModuleMenu(returnFocus) {
+        if (!state.moduleMenuOpen) {
+            return;
+        }
+        state.moduleMenuOpen = false;
+        state.moduleMenuSubjectId = null;
+        els.composerModuleMenu.hidden = true;
+        els.composerModule.setAttribute('aria-expanded', 'false');
+        if (returnFocus && !els.composerModule.disabled && state.ready && !state.teacherMode) {
+            els.composerModule.focus({ preventScroll: true });
+        }
+    }
+
+    function onDocumentClick(event) {
+        if (!state.moduleMenuOpen) {
+            return;
+        }
+        const wrap = moduleMenuWrap();
+        if (wrap) {
+            // Subject buttons are re-rendered on click; their original target is detached by the
+            // time the event bubbles here, so also consult the dispatch path captured by the event.
+            const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+            if (path.includes(wrap) || (event.target instanceof Node && wrap.contains(event.target))) {
+                return;
+            }
+        }
+        closeModuleMenu(false);
+    }
+
+    function onModuleMenuFocusOut() {
+        if (!state.moduleMenuOpen) {
+            return;
+        }
+        // Rerendering the subject/module buttons replaces the focused node; wait a tick
+        // so the newly focused replacement does not look like focus leaving the popover.
+        window.setTimeout(() => {
+            if (!state.moduleMenuOpen) {
+                return;
+            }
+            const wrap = moduleMenuWrap();
+            if (wrap && !wrap.contains(document.activeElement)) {
+                closeModuleMenu(false);
+            }
+        }, 0);
+    }
+
+    function onModuleMenuKeydown(event) {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
+            return;
+        }
+        const focusable = Array.from(els.composerModuleMenu.querySelectorAll('button:not(:disabled)'))
+            .filter((element) => element.offsetParent !== null);
+        if (focusable.length === 0) {
+            return;
+        }
+        const currentIndex = focusable.indexOf(document.activeElement);
+        if (currentIndex < 0) {
+            return;
+        }
+        event.preventDefault();
+        const direction = event.key === 'ArrowDown' ? 1 : -1;
+        const next = focusable[(currentIndex + direction + focusable.length) % focusable.length];
+        next.focus();
+        next.scrollIntoView({ block: 'nearest' });
+    }
+
+    function renderComposerModuleMenu() {
+        const activeSubjectId = state.moduleMenuSubjectId || state.activeSubjectId;
+        const subject = state.subjects.find((item) => item.id === activeSubjectId)
+            || state.subjects.find((item) => item.id === state.activeSubjectId)
+            || state.subjects[0];
+        els.composerModuleSubjects.replaceChildren();
+        els.composerModuleOptions.replaceChildren();
+        if (!subject) {
+            return;
+        }
+
+        for (const item of state.subjects) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'composer-subject-option';
+            button.dataset.subjectId = item.id;
+            button.style.setProperty('--subject-color', item.color || '#3C70A4');
+            button.setAttribute('aria-pressed', String(item.id === subject.id));
+            button.title = `${item.name} · ${item.modules.length} 个学习模块`;
+
+            const badge = document.createElement('span');
+            badge.className = 'composer-subject-badge';
+            badge.setAttribute('aria-hidden', 'true');
+            badge.textContent = item.icon || item.name.slice(0, 1);
+            const name = document.createElement('span');
+            name.className = 'composer-subject-name';
+            name.textContent = item.name;
+            button.append(badge, name);
+            button.addEventListener('click', () => {
+                if (!state.moduleMenuOpen) {
+                    return;
+                }
+                state.moduleMenuSubjectId = item.id;
+                renderComposerModuleMenu();
+                const replacement = Array.from(els.composerModuleSubjects.querySelectorAll('.composer-subject-option'))
+                    .find((element) => element.dataset.subjectId === item.id);
+                if (replacement) {
+                    replacement.focus({ preventScroll: true });
+                    replacement.scrollIntoView({ block: 'nearest' });
+                }
+            });
+            els.composerModuleSubjects.append(button);
+        }
+
+        const heading = document.createElement('p');
+        heading.className = 'composer-options-heading';
+        heading.textContent = `${subject.name} · 选择学习模块`;
+        els.composerModuleOptions.append(heading);
+
+        for (const module of subject.modules || []) {
+            const isCurrent = module.id === state.activeModuleId && subject.id === state.activeSubjectId;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'composer-module-option';
+            button.dataset.moduleId = module.id;
+            button.setAttribute('aria-current', String(isCurrent));
+            button.title = module.description || module.name;
+            button.setAttribute('aria-label', `${isCurrent ? '当前模块，' : ''}${subject.name}${module.name}${module.description ? `：${module.description}` : ''}`);
+
+            const name = document.createElement('span');
+            name.className = 'composer-option-name';
+            name.textContent = module.name;
+            const description = document.createElement('span');
+            description.className = 'composer-option-desc';
+            description.textContent = module.description || '';
+            const check = document.createElement('span');
+            check.className = 'composer-option-check';
+            check.setAttribute('aria-hidden', 'true');
+            check.textContent = isCurrent ? '✓' : '';
+            button.append(name, description, check);
+            button.addEventListener('click', () => {
+                if (!state.moduleMenuOpen) {
+                    return;
+                }
+                closeModuleMenu(false);
+                selectModule(module.id);
+                els.messageInput.focus();
+            });
+            els.composerModuleOptions.append(button);
+        }
+    }
+
     // ================================ 空状态与模式 UI ================================
 
     function updateComposerForMode() {
         if (state.teacherMode) {
+            closeModuleMenu(false);
             els.crumbSubject.textContent = '教师模式';
             els.crumbModule.textContent = '自由问答';
-            els.composerModule.textContent = '教师模式 · 自由提问';
+            els.composerModuleText.textContent = '教师模式 · 自由提问';
+            els.composerModule.disabled = true;
+            els.composerModule.title = '教师模式下不限制提问范围';
+            els.composerModule.setAttribute('aria-label', '教师模式 · 自由提问');
             els.messageInput.placeholder = '教师模式已开启，输入任何你想问的问题…';
             return;
         }
         const module = activeModule();
         if (!module) {
+            els.composerModule.disabled = true;
             return;
         }
         els.crumbSubject.textContent = module.subjectName;
         els.crumbModule.textContent = module.name;
-        els.composerModule.textContent = `${module.subjectName} · ${module.name}`;
+        els.composerModuleText.textContent = `${module.subjectName} · ${module.name}`;
+        els.composerModule.disabled = !state.ready;
+        els.composerModule.title = `当前模块：${module.subjectName} · ${module.name}。点击切换学习模块`;
+        els.composerModule.setAttribute('aria-label', `切换学习模块，当前为${module.subjectName}${module.name}`);
         els.messageInput.placeholder = module.placeholder || '输入你的问题…';
+        if (state.moduleMenuOpen) {
+            state.moduleMenuSubjectId = state.activeSubjectId;
+            renderComposerModuleMenu();
+        }
     }
 
     function applyModeUI() {
@@ -912,6 +1131,19 @@
         els.sendButton.classList.toggle('is-loading', state.isSending);
         els.sendButton.setAttribute('aria-busy', state.isSending ? 'true' : 'false');
         els.sendButton.setAttribute('aria-label', state.isSending ? '正在生成回答' : '发送问题');
+        const canSwitchModule = state.ready && !state.isSending && !state.teacherMode;
+        els.composerModule.disabled = !canSwitchModule;
+        if (!canSwitchModule && state.moduleMenuOpen) {
+            closeModuleMenu(false);
+        }
+        if (state.teacherMode) {
+            els.composerModule.title = '教师模式下不限制提问范围';
+        } else if (state.isSending) {
+            els.composerModule.title = '请等待当前回答完成后再切换模块';
+        } else if (canSwitchModule) {
+            const module = activeModule();
+            els.composerModule.title = module ? `当前模块：${module.subjectName} · ${module.name}。点击切换学习模块` : '切换学习模块';
+        }
     }
 
     function setSending(sending) {
@@ -1287,6 +1519,9 @@
     // ================================ 导航、健康状态、Toast ================================
 
     function setSidebarOpen(open, returnFocus) {
+        if (open) {
+            closeModuleMenu(false);
+        }
         state.sidebarOpen = Boolean(open);
         els.sidebar.classList.toggle('open', state.sidebarOpen);
         els.sidebarBackdrop.classList.toggle('visible', state.sidebarOpen);
@@ -1316,6 +1551,11 @@
                     event.preventDefault();
                     closeTeacherModal();
                 }
+                return;
+            }
+            if (state.moduleMenuOpen) {
+                event.preventDefault();
+                closeModuleMenu(true);
                 return;
             }
             if (state.sidebarOpen) {
@@ -1374,6 +1614,7 @@
     }
 
     function showFatalState() {
+        closeModuleMenu(false);
         state.ready = false;
         els.emptyState.hidden = false;
         els.messageList.hidden = true;
@@ -1387,7 +1628,9 @@
         els.scopeNoteText.textContent = '服务恢复后，正常模式下的所有回答仍会经过九科范围审核。';
         els.crumbSubject.textContent = '服务未连接';
         els.crumbModule.textContent = '请稍后重试';
-        els.composerModule.textContent = '服务未连接';
+        els.composerModuleText.textContent = '服务未连接';
+        els.composerModule.title = '服务未连接';
+        els.composerModule.setAttribute('aria-label', '学习模块不可用');
         els.messageInput.disabled = true;
         els.messageInput.placeholder = '服务尚未就绪';
         els.teacherSwitch.disabled = true;
