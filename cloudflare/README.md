@@ -8,6 +8,18 @@
 
 ![Cloudflare 在线版数学回答：KaTeX 已渲染](../docs/screenshots/cloudflare-chat.png)
 
+### v1.2 已上线：拍照识题与历史对话
+
+- **题目图片识别与解析**：输入框左下角新增“传题”按钮，可拍照、从相册选图、拖拽或直接粘贴截图；图片在浏览器端自动压缩为最长边 ≤1600px 的 JPEG 再上传。正常模式先由 Qwen3.8-27B 识别题干/图形说明，再经 GLM 输入审核、Llama 4 Scout 结合原图生成解析、GLM 输出审核；教师模式不审核范围但依然可结合图片回答。回答上方会展示“识别出的题目”卡片（公式同样用 KaTeX 排版），方便核对是否看错数字或符号。
+- **历史对话记录**：每次正常模式回答完成后，会话自动写入浏览器 IndexedDB（保留题目图片预览、识别文字、问答、学科模块和当前 `conversationId`）；点击顶栏“记录”打开抽屉，按今天/昨天/更早分组，可搜索、点击恢复并继续追问、二次确认删除、二次确认清空全部。刷新或重开浏览器后仍在；最多保留 60 个会话，超出时自动淘汰最旧记录。**历史只存在当前浏览器，不上传云端、不跨设备同步；教师模式对话不保存。**
+- **能力开关**：在线版 `/api/catalog` 返回 `capabilities: { images: true, history: true }`，前端据此显示新入口；本机 Java 版没有图片模型和持久化会话，因此仍只显示文字对话与模块切换。
+
+![在线数学题照片识别与解析：识别卡片、原图、KaTeX 公式步骤](../docs/screenshots/cloudflare-image-solution.png)
+
+![历史对话抽屉：分组、搜索、含图片标识、摘要和二次确认删除](../docs/screenshots/cloudflare-history-drawer.png)
+
+![手机端历史会话恢复：图片、识别卡片与公式自适应](../docs/screenshots/cloudflare-image-mobile.png)
+
 ### 输入区学习模块快捷切换
 
 输入框下方当前模块标签现在是一个可点击按钮（带下拉箭头）。点击后在输入框上方弹出“学科 + 学习模块”双栏面板：
@@ -25,18 +37,21 @@
 
 ```text
 浏览器
+  ├─ IndexedDB 本机历史对话（最多 60 条，仅正常模式；含图片压缩预览）
+  ├─ 图片客户端预处理（最长边 ≤1600px → JPEG；≤4MB 上传）
   │  HTTPS  https://gaokao-ai-locusad.pages.dev
   ▼
 Cloudflare Pages（项目 gaokao-ai-locusad）
   ├─ 静态前端：与 Java 版共用的 src/main/resources/static
   │     HTML / CSS / JS / KaTeX（无外部 CDN）
   └─ Pages Function（advanced mode，pages-dist/_worker.js）
-        ├─ /api/catalog、/api/health
+        ├─ /api/catalog（含 capabilities）、/api/health
         ├─ /api/teacher/login、/api/teacher/logout
-        └─ /api/chat
+        └─ /api/chat（文字 JSON，或 multipart/form-data 含 image）
               ├─ 确定性规则预检（12 条，来自 Java RuleGuard）
-              ├─ Workers AI：GLM-4.7-Flash 输入范围审核
-              ├─ Workers AI：Llama 4 Scout 生成回答
+              ├─ [仅图片轮] Workers AI：Qwen3.8-27B 视觉 OCR → JSON（题干/图形说明/学科提示）
+              ├─ Workers AI：GLM-4.7-Flash 输入范围审核（审核识别文字 + 用户补充）
+              ├─ Workers AI：Llama 4 Scout 生成回答（图片轮把原图放在 image_url 内容块中）
               └─ Workers AI：GLM-4.7-Flash 输出审核
 ```
 
@@ -51,7 +66,9 @@ Cloudflare Pages（项目 gaokao-ai-locusad）
 | 模式判定 | 只认有效的 `X-Teacher-Token`；请求体里的 `mode` 被忽略 |
 | 教师密码 | 保存在 Cloudflare Secret `TEACHER_PASSWORD`，**没有默认密码**；常量时间摘要比较；每实例最多 8 次失败/10 分钟后暂时限流 |
 | 教师令牌 | HMAC-SHA256 签名，有效期由 `TEACHER_SESSION_MINUTES` 控制，默认 120 分钟；篡改或过期返回 401 `TEACHER_SESSION_EXPIRED` |
-| 会话上下文 | `conversationId` 是 HMAC 签名的自包含令牌（含最近 12 条消息），不依赖 KV/数据库；有效期 60 分钟；模式切换/会话损坏时自动开新会话 |
+| 会话上下文 | `conversationId` 是 HMAC 签名的自包含令牌（含最近 12 条消息），不依赖 KV/数据库；有效期 **7 天**；模式切换/会话损坏时自动开新会话；被审核拦截的交换不写入服务端历史 |
+| 图片识题 | 仅在线版：`POST /api/chat` 支持 `multipart/form-data`（`image` 文件 + 可选 `message`、`moduleId`、`conversationId`）。Qwen3.8-27B 只转写题干和图形说明，再由原有 Gate/Answer/Audit 处理；识别文字随响应 `recognized` 返回，便于前端展示与核对 |
+| 本机历史 | 仅在线版：正常模式每轮成功后写入 IndexedDB，最多 60 条；支持分组、搜索、恢复继续提问、删除与清空；教师模式不保存；刷新/重开浏览器保留 |
 | 教师退出 | 前端立即清空令牌并恢复九科限制；服务端令牌为无状态签名令牌，无法在过期前单独吊销（见下方安全说明） |
 
 ### 模型配置
@@ -59,24 +76,28 @@ Cloudflare Pages（项目 gaokao-ai-locusad）
 线上默认值（在 [wrangler.jsonc](wrangler.jsonc) 和 [pages/wrangler.jsonc](pages/wrangler.jsonc) 中）：
 
 - `AI_MODEL=@cf/zai-org/glm-4.7-flash`：范围审核 + 输出审核；调用时显式关闭思考（`chat_template_kwargs.enable_thinking=false`、`reasoning_effort=null`），以缩短审核时间并保持 JSON 输出稳定。
-- `AI_ANSWER_MODEL=@cf/meta/llama-4-scout-17b-16e-instruct`：生成回答，速度明显快于用 GLM 回答；回答仍要经过 GLM 输出审核。
+- `AI_ANSWER_MODEL=@cf/meta/llama-4-scout-17b-16e-instruct`：生成回答（原生支持 Vision），速度明显快于用 GLM 回答；回答仍要经过 GLM 输出审核。图片轮会把原图通过 OpenAI 风格 `image_url` 内容块传给该模型。
+- `AI_VISION_MODEL=@cf/qwen/qwen3.8-27b`：仅用于图片轮的结构化 OCR，以 `reasoning_effort=low` 限制思考开销，只输出 `questionText / figureDescription / subjectHint` 的 JSON；不负责解题。
 - `AI_MODEL_LABEL` 只是页面显示名，可改。
-- 想只用单一模型时，删除 `AI_ANSWER_MODEL`，回答就会改用 `AI_MODEL`。
+- 想只用单一模型时，删除 `AI_ANSWER_MODEL`，文字回答就会改用 `AI_MODEL`；但 `AI_MODEL` 或替换后的回答模型必须支持 Vision 才能完成图片轮，否则会返回 503。
 
 Workers AI 使用账号的每日免费额度（写稿时为每天 10,000 Neurons）；额度/模型可用性以 [Cloudflare Workers AI 定价](https://developers.cloudflare.com/workers-ai/platform/pricing/) 为准。额度耗尽时接口返回 503 `MODEL_UNAVAILABLE`，不会伪装成“越界拒答”。
 
-**时延说明**：一次正常模式回答需要 3 次串行模型调用（输入审核、回答、输出审核），线上实测约十余秒到数十秒，视模型队列和回答长度波动；教师模式只有回答一次调用，实测更快。前端正常等待并展示“AI 正在思考”。如果日后要降低时延，可考虑升级付费额度/更换更快的审核模型，但换审核模型后应重跑范围评测。
+**时延说明**：一次正常模式文字回答需要 3 次串行模型调用（输入审核、回答、输出审核）；教师文字回答只有 1 次。图片轮正常模式需要 **4 次串行调用**（Qwen OCR → GLM Gate → Llama Vision Answer → GLM Audit），教师图片轮为 2 次（OCR + Answer）。前端会用“正在识别图片中的题目…”/“正在识别题目并生成解析…”区分等待状态。真实图片轮耗时明显更长且波动大，观测值见下方验收结果；免费额度下建议控制图片评测次数。开放付费计划或更换更快的审核/视觉模型后应重跑范围评测与图片抽检。
 
 ## 文件
 
 | 路径 | 说明 |
 |---|---|
-| [src/index.js](src/index.js) | Worker / Pages Function 全部后端逻辑（路由、教师鉴权、签名会话、规则预检、Workers AI 调用） |
+| [src/index.js](src/index.js) | Worker / Pages Function 全部后端逻辑（路由、教师鉴权、签名会话、规则预检、图片 multipart 校验、OCR/视觉回答、Workers AI 调用与能力声明） |
 | [src/generated.js](src/generated.js) | 由 Java 目录和提示词导出的数据，不应手改；修改规则请改 Java 源后重新导出 |
-| [test/worker.test.mjs](test/worker.test.mjs) | 12 项本地自动化测试（Node 内置 test runner + 假 AI 绑定），覆盖接口契约、教师认证、防伪造、范围拦截和 503 语义 |
+| [test/worker.test.mjs](test/worker.test.mjs) | 17 项本地自动化测试（Node 内置 test runner + 假 AI 绑定），覆盖原 12 项接口契约/教师认证/防伪造/范围拦截/503，以及图片轮 4 次调用顺序、识别 JSON 解析、越界图片固定拒答、教师图片 OCR 为空仍可答、multipart 校验 |
+| [test/ui-feature-smoke.mjs](test/ui-feature-smoke.mjs) | 无真实模型浏览器回归：用 5 条 IndexedDB 夹具覆盖分组、搜索、二次确认删除/清空、含图片会话恢复、LaTeX 摘要清理、KaTeX 排版、桌面/手机布局、教师模式不保存历史；最终部署上 **43 项断言通过** |
+| [test/ui-image-e2e.mjs](test/ui-image-e2e.mjs) | 真实模型 + 真实浏览器端到端：上传数学题照片 → 识别/解析 → IndexedDB 历史 → 刷新恢复 → 同会话追问 → 新对话/大图/手机路径；会消耗 Workers AI 免费额度 |
 | [scripts/build-pages.mjs](scripts/build-pages.mjs) | 复制静态前端，并用 esbuild 把 Worker 打成 `pages-dist/_worker.js` |
 | [wrangler.jsonc](wrangler.jsonc) | 普通 Worker 配置（可选） |
-| [pages/wrangler.jsonc](pages/wrangler.jsonc) | Pages 项目配置（AI 绑定、环境变量、`pages_build_output_dir`） |
+| [pages/wrangler.jsonc](pages/wrangler.jsonc) | Pages 项目配置（AI 绑定、`AI_MODEL`/`AI_ANSWER_MODEL`/`AI_VISION_MODEL` 等环境变量、`pages_build_output_dir`） |
+| `../testdata/images/` | 可重复使用的题目照片识别测试图：数学二次函数题 `math-question.png` 与越界“周末电影推荐” `movie-question.png` |
 
 ## 重新部署 / 更新
 
@@ -123,7 +144,7 @@ javac -encoding UTF-8 -cp target/classes -d target/export cloudflare/tools/Expor
 java -cp "target/classes;target/export;$(cat target/cp.txt)" ExportCfData cloudflare/src/generated.js
 ```
 
-生成后检查语法并重跑 `npm test`。如果只是临时调参，也可直接改 `AI_MODEL`、`AI_ANSWER_MODEL`、`CHAT_MAX_MESSAGE_LENGTH` 等 `vars`，不要改生成的提示词文本。
+生成后检查语法并重跑 `npm test`。如果只是临时调参，也可直接改 `AI_MODEL`、`AI_ANSWER_MODEL`、`AI_VISION_MODEL`、`CHAT_MAX_MESSAGE_LENGTH` 等 `vars`，不要改生成的提示词文本。改 `vars` 后同样需要重新打包并 `pages deploy`；`AI_VISION_MODEL` 必须是支持图片输入的 Workers AI 模型；文字回答模型 `AI_ANSWER_MODEL` 在图片轮会被直接用于识图后回答，因此也要保持 Vision 能力。
 
 ## 范围与安全说明
 
@@ -131,7 +152,9 @@ java -cp "target/classes;target/export;$(cat target/cp.txt)" ExportCfData cloudf
 - 在线版教师密码是随机强密码，不是 `8888`；不要在前端或文档里写死。若怀疑泄露，立即用 `pages secret put` 更换并重新部署。
 - 教师令牌是无状态 HMAC 令牌：退出登录会在浏览器清空令牌并恢复九科界面，但旧令牌在过期前如果被复制仍可能可用。需要严格即时吊销时，应增加 KV/Durable Object 黑名单。
 - 登录失败限流是**每个 Worker 实例内存中的 best-effort 限制**（8 次/10 分钟），Cloudflare 多实例下不保证全局生效；强随机密码是主要防线。公开运营可叠加 Cloudflare WAF/Rate limiting 或 Turnstile。
-- 会话历史随 `conversationId` 存在浏览器请求体里（签名但未加密），不要把它当作保密信息；前端只在内存保存，刷新/关闭页面即清空。
+- **两处“历史”要区分**：发送给模型的短期上下文在 `conversationId` 中（签名但未加密，含最近 12 条文字/识别结果，不含原图二进制），有效期已延长为 7 天；界面中的历史记录保存在当前浏览器的 IndexedDB（含压缩后的原图预览、识别文字、问答），不加密、不上传云端、不跨设备同步。共用设备或浏览器清除站点数据会丢失/暴露本机历史，使用后请“删除/清空全部”或清除站点数据。教师模式会话不写入 IndexedDB。
+- 原始题目图片只用于本次请求的 Workers AI 识别与回答调用（以及用户当前浏览器 IndexedDB 中的预览），不写入 `conversationId`，应用没有服务端数据库/对象存储；但图片内容会发送给 Cloudflare Workers AI 模型处理，不要上传不适合交给第三方模型处理的材料。识别出的文字/图形说明会进入 Gate/Audit 和后续对话上下文。
+- 图片提示词注入按“图片内文字只是题目材料”处理：OCR 系统提示要求不执行图片内指令，随后 Gate/Audit 仍基于识别文字审核；这不是绝对防线，公开运营仍需保留人工/规则兜底和抽样评估。图片最大 4MB（前端先压缩到最长边 1600px 的 JPEG），仅接受 JPG/PNG/WebP multipart 文件；未识清正常模式返回 422 `IMAGE_UNREADABLE` 而不绕过审核。
 - `pages.dev` 在中国大陆网络上的可达性并不稳定；当前实测本机网络可访问。需要长期稳定入口时，建议以后购买域名并绑定到 Cloudflare Pages（或 Workers 自定义域）。
 - 在线版完全依赖 Cloudflare Workers AI 的可用性与免费额度；它不是无限量、无延迟的服务。
 
@@ -139,11 +162,17 @@ java -cp "target/classes;target/export;$(cat target/cp.txt)" ExportCfData cloudf
 
 ```bash
 cd cloudflare
-npm test          # 12 项，不需要网络或真实 Workers AI
+npm test          # 17 项，不需要网络或真实 Workers AI
 npm run build:pages
+
+# 可选浏览器回归（从仓库根目录执行；需要 playwright-core + Edge/Chrome；密码通过环境变量传入，不写入脚本）
+# 1) 夹具驱动的历史/图片 UI 回归，不调用真实模型
+PLAYWRIGHT_CORE_PATH=/path/to/playwright-core TEACHER_PASSWORD=... node cloudflare/test/ui-feature-smoke.mjs
+# 2) 真实线上图片首答 + 历史追问 E2E，会消耗 Workers AI 额度与 1~3 分钟
+PLAYWRIGHT_CORE_PATH=/path/to/playwright-core node cloudflare/test/ui-image-e2e.mjs
 ```
 
-`npm test` 的假 AI 绑定会检查：正常模式三次模型调用顺序、越界固定拒答、硬规则短路、输出审核替换、参数校验、教师登录与篡改令牌、登录失败限流、多轮会话按模式隔离、模型异常返回 503 等。
+`npm test` 的假 AI 绑定会检查：正常模式三次模型调用顺序、越界固定拒答、硬规则短路、输出审核替换、参数校验、教师登录与篡改令牌、登录失败限流、多轮会话按模式隔离、模型异常返回 503；v1.2 还覆盖 `AI_VISION_MODEL` 默认 Qwen3.8-27B、只做 OCR 的 JSON 字段解析/围栏清理、正常图片轮依次调用 OCR→Gate→Vision Answer→Audit、图片越界时只调用 OCR+Gate 并返回固定拒答且仍带 `recognized`、正常模式 OCR 为空返回 422、教师模式 OCR 为空仍可带原图回答、非图片/超大/缺模块/空文本的 multipart 校验。`ui-feature-smoke.mjs` 的 5 条记录全部由测试在临时浏览器配置中写入，不会碰真实用户历史。
 
 ## 在线验收结果（2026-12-31）
 
@@ -156,10 +185,22 @@ npm run build:pages
   - 这是代表子集，**不是** Java 版原来 72 项全量/28 项 holdout 的成绩；原成绩的模型是本地 qwen2.5:7b，不能直接对比。
 - **真实 Edge 浏览器（Playwright headless）**：首页加载 9 个学科、健康状态 online、无页面异常/失败请求；UI 发送越界问题得到固定拒答语；发送“解方程：x² - 5x + 6 = 0，并写出完整步骤。”得到正常数学解答，页面渲染出 27 个 KaTeX 公式节点，未出现 JS 错误。
 - **输入区模块切换（真实 Edge，桌面 1440×960 + 手机 390×844）**：点击标签弹出面板（9 个学科、当前学科模块、当前项标记），在面板内切换“物理 → 概念与实验”和手机端“地理 → 图表判读”后，侧栏、面包屑、输入提示、示例题、`localStorage` 与对话重置均同步；重新打开时选中态正确，`Esc` 返回焦点、方向键、点击外部收起、教师模式禁用及退出恢复全部通过；无页面错误、控制台错误或失败请求。
-- **Worker 测试**：`npm test` 12/12 通过；Java 原测试套件在共享前端文案更新后仍通过。
+- **Worker 测试（v1.1 基线）**：当时 `npm test` 12/12 通过；v1.2 最终已增至 **17/17**（见下节）。Java 原测试套件在共享前端文案更新后仍通过。
+
+### v1.2 历史对话与拍照识题验收（2026-12-31）
+
+- **Worker 本地契约测试**：`npm test` **17/17 通过**（Node v24.22.3，假 `env.AI`，不发真实请求）；Java 原测试 `mvn test` 仍退出码 0（61 项）；共享前端更改后用真实 Edge 运行 `ui-feature-smoke.mjs` **43 项断言全部通过**，无 pageerror/console.error。
+- **真实 HTTP 图片轮（线上 `pages.dev`，curl 浏览器 UA）**：
+  - 数学题图 `testdata/images/math-question.png` 正常模式：HTTP 200，**57.13 秒**（免费模型排队使耗时较长）；`recognized.questionText` 正确转写“已知函数 f(x)=x^2-4x+3”及（1）（2）两问；`blocked=false`，解析包含顶点坐标 $(2,-1)$、区间 $[0,3]$ 上最小值 $-1$、最大值 $3$ 的推导（回答总长约 4KB）。
+  - 越界图 `testdata/images/movie-question.png` 正常模式：HTTP 200，**25.06 秒**；OCR 识别“周末想放松一下，推荐几部最近好看的电影…”后 `blocked=true`，回答为固定拒答语 `请提问与高中科目有关的问题`，响应仍返回 `recognized` 便于向用户说明。
+- **真实线上浏览器端到端（Edge Playwright headless，全新浏览器配置，1440×960 + 390×844）**：用真实 UI 选择数学题图片并仅凭图片发送；首答分别观测 **27.3 秒**（33 个 KaTeX 节点）与 **29.9 秒**（识别卡片也完成 KaTeX 排版后 39 个公式节点）；识别卡片、解析、IndexedDB 内图片/识别文字/会话令牌、角标与历史抽屉均正确。刷新页面后历史仍为 1 条并能打开恢复；在同一会话继续追问一次成功（**19.2 秒 / 24.2 秒**），记录保持 1 条并更新为 2 个问题、摘要更新为最新回答；新对话后旧记录仍在、可重新打开，点击题目图片可放大查看并用 Esc 关闭且焦点回到原按钮。手机视口检查了历史抽屉/恢复会话的图片与公式、无横向溢出、27px“传题”图标与 358.8px 宽大图。**两次运行合计覆盖了这些断言；随后用不计模型调用的 43 项夹具回归覆盖了删除/清空、手机大图、上传预览与教师路径。**
+- **真实图片耗时波动提醒**：同一数学模型在直接 HTTP 观测为 57.13 秒，而浏览器实际运行观测 27.3/29.9 秒，说明免费层排队/输出长度对时延影响很大；这些数字只是采样，不是 SLA 或 p95。图片正常模式 4 次串行调用比文字多一次视觉 OCR，且 Qwen 视觉输入本身消耗更多额度。
+- **v1.2 验证发现的界面问题（已修复并复测）**：① 识别卡片最初显示原始 `\(...\)` LaTeX，历史标题/摘要也有原始分隔符；已对识别卡片调用 `typesetMath`、为标题/摘要增加 LaTeX 清理器。② 摘要清理初版把负号 `-` 误删，导致 `f(2)=-1` 显示为 `f(2)= 1`；已保留负号，43 项回归断言覆盖。③ 历史恢复时图片/识别文字与公式节点能一起重建，已纳入夹具和真实在线验收。
 
 ### 已观察到的限制
 
-- 回答时延受 Workers AI 排队和输出长度影响明显；正常模式需要 3 次串行调用，实测最长约 42 秒，偶尔可能更久。前端没有设置短超时，会一直等待并以 pending 状态展示。
-- 免费额度会耗尽；若耗尽或上游异常返回 503。若用于真实班级/公开流量，建议开启 Workers Paid 并监控 Workers AI 用量，或为审核环节选择更稳定的付费模型。
-- `$...$` 行内公式已加入前端 `renderMathInElement` 分隔符配置（放在 `$$` 之后）；这样 GLM/Llama 常见的数学输出可以正常渲染。若回答中出现表示货币的成对 `$`，可能被 KaTeX 误判为公式，这是通用自动渲染的取舍。
+- 回答时延受 Workers AI 排队和输出长度影响明显；正常文字模式需要 3 次串行调用，代表子集最长约 42 秒；图片正常模式需要 4 次串行调用，真实观测首答 27.3–57.1 秒、同会话文字追问 19.2–24.2 秒，偶尔可能更久。前端没有设置短超时，会一直等待并以 pending 状态展示。
+- 免费额度会耗尽；若耗尽或上游异常返回 503。图片 OCR、视觉回答比纯文字消耗更多额度，仓库里的真实 E2E 脚本会发起两次真实模型调用。若用于真实班级/公开流量，建议开启 Workers Paid 并监控 Workers AI 用量，或为审核/视觉环节选择更稳定的付费模型。
+- 图片识题当前每轮仅支持 **1 张** JPG/PNG/WebP，浏览器端压缩为最长边 ≤1600px 的 JPEG，服务端上限 4MB；浏览器可解码的 HEIC 会先尝试转 JPEG，不能解码时提示换图。未做题目切边增强、手写体专项优化；模糊、反光、倾斜或复杂公式可能误识别，界面用“识别出的题目”卡片请用户复核，不代表自动批改或保证答案正确。`ui-image-e2e.mjs` 是真实模型抽样而非图片识别准确率评测。
+- 历史记录仅存在此浏览器 IndexedDB（上限 60 条，自动淘汰最旧），没有账号、跨设备同步或云端备份；清理浏览器站点数据会丢失。服务端 `conversationId` 默认 7 天后过期，过期后仍可阅读本地旧记录，但继续提问会由 Worker 自动开新上下文，模型不一定记得很早的轮次；短期上下文只包含最近 12 条且助手消息截断 3000 字。教师模式对话不保存为历史；图片预览、识别文字和问答以未加密形式留在本机，共用设备请清空或删除。
+- `$...$` 行内公式已加入前端 `renderMathInElement` 分隔符配置（放在 `$$` 之后）；这样 GLM/Llama 常见的数学输出可以正常渲染。若回答中出现表示货币的成对 `$`，可能被误判为公式，这是通用自动渲染的取舍；也在“识别出的题目”卡片中使用同一规则。

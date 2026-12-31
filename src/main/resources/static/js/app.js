@@ -6,6 +6,7 @@
 
     const state = {
         ready: false,
+        features: { images: false, history: false },
         catalog: null,
         subjects: [],
         modulesById: new Map(),
@@ -25,7 +26,19 @@
         modalHideTimer: null,
         modelAvailable: null,
         moduleMenuOpen: false,
-        moduleMenuSubjectId: null
+        moduleMenuSubjectId: null,
+        historyId: null,
+        attachment: null,
+        attachmentBusy: false,
+        historyOpen: false,
+        historyRecords: [],
+        historyLoading: false,
+        historySearch: '',
+        historyArmedDeleteId: null,
+        historyClearArmed: false,
+        lightboxOpen: false,
+        lightboxReturnFocus: null,
+        dragDepth: 0
     };
 
     const els = {
@@ -46,6 +59,14 @@
         modePill: $('modePill'),
         modePillText: $('modePillText'),
         newChatButton: $('newChatButton'),
+        historyButton: $('historyButton'),
+        historyCount: $('historyCount'),
+        historyBackdrop: $('historyBackdrop'),
+        historyDrawer: $('historyDrawer'),
+        historyClose: $('historyClose'),
+        historySearch: $('historySearch'),
+        historyList: $('historyList'),
+        historyClear: $('historyClear'),
         chatScroll: $('chatScroll'),
         emptyState: $('emptyState'),
         heroSealChar: $('heroSealChar'),
@@ -58,6 +79,12 @@
         messageList: $('messageList'),
         chatForm: $('chatForm'),
         messageInput: $('messageInput'),
+        composerAttachment: $('composerAttachment'),
+        attachmentImage: $('attachmentImage'),
+        attachmentStatus: $('attachmentStatus'),
+        attachmentRemove: $('attachmentRemove'),
+        imageButton: $('imageButton'),
+        imageInput: $('imageInput'),
         composerModule: $('composerModule'),
         composerModuleText: $('composerModuleText'),
         composerModuleMenu: $('composerModuleMenu'),
@@ -66,7 +93,13 @@
         composerModuleClose: $('composerModuleClose'),
         charCount: $('charCount'),
         sendButton: $('sendButton'),
+        disclaimerText: $('disclaimerText'),
         toastRegion: $('toastRegion'),
+        imageLightbox: $('imageLightbox'),
+        imageLightboxImage: $('imageLightboxImage'),
+        imageLightboxCaption: $('imageLightboxCaption'),
+        imageLightboxClose: $('imageLightboxClose'),
+        imageDropOverlay: $('imageDropOverlay'),
         teacherModal: $('teacherModal'),
         modalClose: $('modalClose'),
         modalCancel: $('modalCancel'),
@@ -114,6 +147,22 @@
             onInput();
         });
         els.newChatButton.addEventListener('click', startNewChat);
+        els.historyButton.addEventListener('click', onHistoryButtonClick);
+        els.historyClose.addEventListener('click', () => closeHistoryDrawer(true));
+        els.historyBackdrop.addEventListener('click', () => closeHistoryDrawer(false));
+        els.historySearch.addEventListener('input', onHistorySearchInput);
+        els.historyList.addEventListener('click', onHistoryListClick);
+        els.historyClear.addEventListener('click', onHistoryClearClick);
+        els.imageButton.addEventListener('click', () => els.imageInput.click());
+        els.imageInput.addEventListener('change', onImageInputChange);
+        els.attachmentRemove.addEventListener('click', removeAttachmentAndFocus);
+        els.imageLightboxClose.addEventListener('click', () => closeImageLightbox());
+        els.imageLightbox.addEventListener('click', onImageLightboxClick);
+        els.messageInput.addEventListener('paste', onComposerPaste);
+        document.addEventListener('dragenter', onDocumentDragEnter);
+        document.addEventListener('dragover', onDocumentDragOver);
+        document.addEventListener('dragleave', onDocumentDragLeave);
+        document.addEventListener('drop', onDocumentDrop);
         els.menuButton.addEventListener('click', () => setSidebarOpen(!state.sidebarOpen));
         els.sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
         els.teacherModal.addEventListener('click', (event) => {
@@ -174,7 +223,15 @@
         state.activeModuleId = initial.id;
         state.activeSubjectId = initial.subjectId;
         state.lastModuleBySubject.set(initial.subjectId, initial.id);
+        state.features = {
+            images: Boolean(catalog.capabilities && catalog.capabilities.images),
+            history: Boolean(catalog.capabilities && catalog.capabilities.history)
+        };
         state.ready = true;
+        applyFeatureAvailability();
+        if (state.features.history) {
+            refreshHistoryRecords({ render: false });
+        }
 
         renderSubjectNavigation();
         renderModuleNavigation();
@@ -182,6 +239,23 @@
         renderEmptyState();
         renderMessages();
         updateCharCount();
+        updateSendState();
+    }
+
+    function applyFeatureAvailability() {
+        const hasImages = Boolean(state.features.images);
+        const hasHistory = Boolean(state.features.history);
+        els.imageButton.hidden = !hasImages;
+        els.historyButton.hidden = !hasHistory;
+        els.disclaimerText.textContent = hasImages
+            ? '支持文字或拍照上传题目 · 回答由 AI 模型生成，仅供学习参考，请核对关键结论。'
+            : '回答由 AI 模型生成，仅供学习参考，请核对关键结论。';
+        if (!hasImages) {
+            state.attachment = null;
+            state.attachmentBusy = false;
+            els.imageInput.value = '';
+            renderAttachmentPreview();
+        }
         updateSendState();
     }
 
@@ -306,6 +380,9 @@
         if (changed) {
             state.messages = [];
             state.conversationId = null;
+            state.historyId = null;
+            state.attachmentBusy = false;
+            clearAttachment();
         }
         safeStorageSet('gaokao.module', module.id);
 
@@ -323,8 +400,14 @@
             return;
         }
         closeModuleMenu(false);
+        if (state.historyOpen) {
+            closeHistoryDrawer(false);
+        }
         state.messages = [];
         state.conversationId = null;
+        state.historyId = null;
+        state.attachmentBusy = false;
+        clearAttachment();
         els.messageInput.value = '';
         adjustTextarea();
         renderEmptyState();
@@ -577,6 +660,8 @@
         renderEmptyState();
         updateComposerForMode();
         updateSendState();
+        renderAttachmentPreview();
+        updateHistoryButtonHint();
     }
 
     function renderEmptyState() {
@@ -692,12 +777,101 @@
         author.className = 'message-author';
         author.textContent = '你';
         meta.append(author);
+
+        if (message.image && typeof message.image.dataUrl === 'string') {
+            const media = document.createElement('div');
+            media.className = 'message-user-media';
+            const imageButton = document.createElement('button');
+            imageButton.type = 'button';
+            imageButton.className = 'message-image';
+            imageButton.setAttribute('aria-label', '查看上传的题目图片大图');
+            const image = document.createElement('img');
+            image.src = message.image.dataUrl;
+            image.alt = `题目图片：${message.image.name || '上传的图片'}`;
+            imageButton.append(image);
+            imageButton.addEventListener('click', () => openImageLightbox(message.image.dataUrl, message.image.name));
+            media.append(imageButton);
+            if (typeof message.content === 'string' && message.content) {
+                const note = document.createElement('div');
+                note.className = 'user-bubble';
+                note.textContent = message.content;
+                media.append(note);
+            }
+            body.append(meta, media);
+            if (message.recognized && (message.recognized.questionText || message.recognized.figureDescription)) {
+                body.append(createRecognitionCard(message.recognized));
+            } else if (message.pendingRecognition) {
+                const pending = document.createElement('div');
+                pending.className = 'recognized-pending';
+                pending.setAttribute('role', 'status');
+                const spinner = document.createElement('span');
+                spinner.className = 'mini-spinner';
+                spinner.setAttribute('aria-hidden', 'true');
+                const label = document.createElement('span');
+                label.textContent = '正在识别图片中的题目…';
+                pending.append(spinner, label);
+                body.append(pending);
+            }
+            article.append(body);
+            return article;
+        }
+
         const bubble = document.createElement('div');
         bubble.className = 'user-bubble';
         bubble.textContent = message.content;
         body.append(meta, bubble);
         article.append(body);
         return article;
+    }
+
+    function createRecognitionCard(recognized) {
+        const card = document.createElement('div');
+        card.className = 'recognized-card';
+        const head = document.createElement('div');
+        head.className = 'recognized-head';
+        const headMain = document.createElement('span');
+        headMain.className = 'recognized-head-main';
+        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('fill', 'none');
+        icon.setAttribute('stroke', 'currentColor');
+        icon.setAttribute('stroke-width', '1.8');
+        icon.setAttribute('stroke-linecap', 'round');
+        icon.setAttribute('stroke-linejoin', 'round');
+        icon.setAttribute('aria-hidden', 'true');
+        const iconPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        iconPath.setAttribute('d', 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5');
+        icon.append(iconPath);
+        const label = document.createElement('span');
+        label.textContent = '识别出的题目';
+        headMain.append(icon, label);
+        head.append(headMain);
+        if (recognized.subjectHint && recognized.subjectHint !== '其他') {
+            const tag = document.createElement('span');
+            tag.className = 'recognized-tag';
+            tag.textContent = recognized.subjectHint;
+            head.append(tag);
+        }
+        card.append(head);
+        if (recognized.questionText) {
+            const text = document.createElement('p');
+            text.className = 'recognized-text';
+            text.textContent = recognized.questionText;
+            card.append(text);
+        }
+        if (recognized.figureDescription) {
+            const figure = document.createElement('div');
+            figure.className = 'recognized-figure';
+            const figureLabel = document.createElement('span');
+            figureLabel.className = 'recognized-figure-label';
+            figureLabel.textContent = '图形说明';
+            const figureText = document.createElement('span');
+            figureText.textContent = recognized.figureDescription;
+            figure.append(figureLabel, figureText);
+            card.append(figure);
+        }
+        typesetMath(card);
+        return card;
     }
 
     function assistantTag(meta) {
@@ -747,9 +921,11 @@
     }
 
     function createPendingMessage() {
+        const pendingUser = state.messages[state.messages.length - 1];
+        const pendingImage = Boolean(pendingUser && pendingUser.role === 'user' && pendingUser.image);
         const article = document.createElement('article');
         article.className = 'message assistant pending';
-        article.setAttribute('aria-label', '九科助教正在生成回答');
+        article.setAttribute('aria-label', pendingImage ? '九科助教正在识别题目并生成回答' : '九科助教正在生成回答');
 
         const avatar = document.createElement('div');
         avatar.className = 'message-avatar';
@@ -778,7 +954,11 @@
         }
         const pendingText = document.createElement('span');
         pendingText.className = 'pending-text';
-        pendingText.textContent = state.teacherMode ? '正在自由思考，请稍候…' : 'AI 正在思考，请稍候…';
+        if (pendingImage) {
+            pendingText.textContent = state.teacherMode ? '正在识别图片并思考，请稍候…' : '正在识别题目并生成解析，请稍候…';
+        } else {
+            pendingText.textContent = state.teacherMode ? '正在自由思考，请稍候…' : 'AI 正在思考，请稍候…';
+        }
         bubble.append(dots, pendingText);
 
         body.append(meta, bubble);
@@ -1126,13 +1306,24 @@
 
     function updateSendState() {
         const hasText = els.messageInput.value.trim().length > 0;
-        const disabled = !state.ready || state.isSending || !hasText;
+        const hasAttachment = Boolean(state.attachment);
+        const disabled = !state.ready || state.isSending || state.attachmentBusy || (!hasText && !hasAttachment);
         els.sendButton.disabled = disabled;
         els.sendButton.classList.toggle('is-loading', state.isSending);
         els.sendButton.setAttribute('aria-busy', state.isSending ? 'true' : 'false');
-        els.sendButton.setAttribute('aria-label', state.isSending ? '正在生成回答' : '发送问题');
+        els.sendButton.setAttribute('aria-label', state.isSending
+            ? '正在生成回答' : hasAttachment ? '发送图片题目' : '发送问题');
+        els.sendButton.title = state.attachmentBusy
+            ? '正在处理图片，请稍候' : hasAttachment ? '发送图片题目并开始解析' : '发送问题';
         const canSwitchModule = state.ready && !state.isSending && !state.teacherMode;
         els.composerModule.disabled = !canSwitchModule;
+        els.historyButton.hidden = !state.features.history;
+        els.imageButton.hidden = !state.features.images;
+        els.imageButton.disabled = !state.features.images || !state.ready || state.isSending || state.attachmentBusy;
+        els.imageButton.title = state.teacherMode ? '拍照或上传图片（教师模式）' : '拍照或上传题目图片';
+        els.imageButton.setAttribute('aria-label', state.teacherMode ? '拍照或上传图片，教师模式' : '拍照或上传题目图片');
+        els.attachmentRemove.disabled = state.isSending || state.attachmentBusy;
+        updateHistoryButtonHint();
         if (!canSwitchModule && state.moduleMenuOpen) {
             closeModuleMenu(false);
         }
@@ -1169,11 +1360,16 @@
 
     async function onSubmit(event) {
         event.preventDefault();
-        if (!state.ready || state.isSending) {
+        if (!state.ready || state.isSending || state.attachmentBusy) {
             return;
         }
         const question = els.messageInput.value.trim();
-        if (!question) {
+        const attachment = state.attachment;
+        if (attachment && !state.features.images) {
+            toast('图片识题功能需要 Cloudflare 在线版支持。', 'info');
+            return;
+        }
+        if (!question && !attachment) {
             return;
         }
         if (question.length > state.maxLength) {
@@ -1186,19 +1382,39 @@
             return;
         }
 
-        const payload = {
-            conversationId: state.conversationId,
-            moduleId: state.teacherMode ? null : module.id,
-            message: question
-        };
-        const headers = { 'Content-Type': 'application/json' };
+        const modeBeforeRequest = state.teacherMode;
+        const headers = {};
+        let requestBody;
+        if (attachment) {
+            const form = new FormData();
+            if (state.conversationId) form.append('conversationId', state.conversationId);
+            if (!state.teacherMode && module) form.append('moduleId', module.id);
+            if (question) form.append('message', question);
+            form.append('image', attachment.blob, attachment.name);
+            requestBody = form;
+        } else {
+            headers['Content-Type'] = 'application/json';
+            requestBody = JSON.stringify({
+                conversationId: state.conversationId,
+                moduleId: state.teacherMode ? null : module.id,
+                message: question
+            });
+        }
         if (state.teacherMode && state.teacherToken) {
             headers['X-Teacher-Token'] = state.teacherToken;
         }
-        const modeBeforeRequest = state.teacherMode;
-        state.messages.push({ role: 'user', content: question });
+
+        const userMessage = { role: 'user', content: question };
+        if (attachment) {
+            userMessage.image = { dataUrl: attachment.dataUrl, name: attachment.name };
+            userMessage.pendingRecognition = true;
+        }
+        state.messages.push(userMessage);
         state.isSending = true;
         els.messageInput.value = '';
+        state.attachment = null;
+        els.imageInput.value = '';
+        renderAttachmentPreview();
         adjustTextarea();
         updateCharCount();
         updateSendState();
@@ -1211,7 +1427,7 @@
             const response = await fetch('/api/chat', {
                 method: 'POST',
                 headers,
-                body: JSON.stringify(payload)
+                body: requestBody
             });
             const parsed = await readJson(response);
             if (!response.ok) {
@@ -1233,10 +1449,14 @@
         if (failure) {
             state.isSending = false;
             updateSendState();
-            handleSendFailure(failure, question, modeBeforeRequest);
+            handleSendFailure(failure, question, modeBeforeRequest, attachment);
             return;
         }
 
+        if (attachment) {
+            userMessage.recognized = normalizeRecognized(data.recognized);
+            userMessage.pendingRecognition = false;
+        }
         state.conversationId = typeof data.conversationId === 'string' && data.conversationId
             ? data.conversationId : state.conversationId;
         state.messages.push({
@@ -1249,18 +1469,31 @@
                 blocked: Boolean(data.blocked)
             }
         });
+        await persistCurrentConversation();
         state.isSending = false;
         updateSendState();
         renderMessages();
         scrollToBottom('smooth');
     }
 
-    function handleSendFailure(failure, originalQuestion, modeBeforeRequest) {
+    function resetComposerAfterFailedSend(originalQuestion, originalAttachment) {
+        if (!els.messageInput.value.trim() && originalQuestion) {
+            els.messageInput.value = originalQuestion;
+        }
+        if (originalAttachment && !state.attachment) {
+            state.attachment = originalAttachment;
+        }
+        adjustTextarea();
+        updateCharCount();
+        renderAttachmentPreview();
+        updateSendState();
+    }
+
+    function handleSendFailure(failure, originalQuestion, modeBeforeRequest, originalAttachment = null) {
         if (failure.code === 'TEACHER_SESSION_EXPIRED') {
             leaveTeacherModeLocally();
             renderMessages();
-            updateCharCount();
-            updateSendState();
+            resetComposerAfterFailedSend(originalQuestion, originalAttachment);
             toast('教师授权已失效，已恢复九科限制，请重新输入密码。', 'error');
             return;
         }
@@ -1269,14 +1502,7 @@
             state.messages.pop();
         }
         renderMessages();
-        if (!els.messageInput.value.trim()) {
-            els.messageInput.value = originalQuestion;
-            adjustTextarea();
-            updateCharCount();
-            updateSendState();
-        } else {
-            updateSendState();
-        }
+        resetComposerAfterFailedSend(originalQuestion, originalAttachment);
         toast(failure.message || '请求失败，请稍后重试。', 'error');
         if (failure.status === 503) {
             checkHealth();
@@ -1465,6 +1691,13 @@
             state.teacherMode = true;
             state.messages = [];
             state.conversationId = null;
+            state.historyId = null;
+            state.attachment = null;
+            state.attachmentBusy = false;
+            els.imageInput.value = '';
+            if (state.historyOpen) {
+                closeHistoryDrawer(false);
+            }
             els.teacherPassword.value = '';
             state.isLoggingIn = false;
             setLoginBusy(false);
@@ -1487,8 +1720,12 @@
         state.teacherMode = false;
         state.teacherToken = null;
         state.conversationId = null;
+        state.historyId = null;
         state.messages = [];
         state.isSending = false;
+        state.attachment = null;
+        state.attachmentBusy = false;
+        els.imageInput.value = '';
         els.messageInput.value = '';
         adjustTextarea();
         applyModeUI();
@@ -1544,6 +1781,24 @@
         }
     }
 
+    function trapFocusIn(container, event) {
+        const focusable = Array.from(container.querySelectorAll(
+            'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        )).filter((element) => element.offsetParent !== null);
+        if (focusable.length === 0) {
+            return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && (document.activeElement === first || !container.contains(document.activeElement))) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && (document.activeElement === last || !container.contains(document.activeElement))) {
+            event.preventDefault();
+            first.focus();
+        }
+    }
+
     function onGlobalKeydown(event) {
         if (event.key === 'Escape') {
             if (!els.teacherModal.hidden) {
@@ -1551,6 +1806,16 @@
                     event.preventDefault();
                     closeTeacherModal();
                 }
+                return;
+            }
+            if (state.lightboxOpen) {
+                event.preventDefault();
+                closeImageLightbox();
+                return;
+            }
+            if (state.historyOpen) {
+                event.preventDefault();
+                closeHistoryDrawer(true);
                 return;
             }
             if (state.moduleMenuOpen) {
@@ -1564,25 +1829,15 @@
             }
             return;
         }
-        if (event.key === 'Tab' && !els.teacherModal.hidden) {
-            const focusable = Array.from(els.teacherModal.querySelectorAll(
-                'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-            )).filter((element) => element.offsetParent !== null);
-            if (focusable.length === 0) {
-                return;
-            }
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
-                event.preventDefault();
-                last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-                event.preventDefault();
-                first.focus();
-            } else if (!els.teacherModal.contains(document.activeElement)) {
-                event.preventDefault();
-                first.focus();
-            }
+        if (event.key !== 'Tab') {
+            return;
+        }
+        if (!els.teacherModal.hidden) {
+            trapFocusIn(els.teacherModal, event);
+        } else if (state.lightboxOpen) {
+            trapFocusIn(els.imageLightbox, event);
+        } else if (state.historyOpen) {
+            trapFocusIn(els.historyDrawer, event);
         }
     }
 
@@ -1677,6 +1932,1116 @@
             window.localStorage.setItem(key, value);
         } catch (error) {
             // 隐私模式或存储被禁用时忽略偏好保存。
+        }
+    }
+
+
+    // ================================ 历史对话（IndexedDB）与题目图片 ================================
+
+    const HISTORY_DB_NAME = 'gaokao-ai-history';
+    const HISTORY_STORE_NAME = 'conversations';
+    const MAX_HISTORY_RECORDS = 60;
+    const MAX_IMAGE_SOURCE_BYTES = 25 * 1024 * 1024;
+    const HISTORY_IMAGE_PATTERN = /^data:image\/(?:jpeg|png|webp);base64,/;
+    let historyDbPromise = null;
+    let historyStorageWarned = false;
+    let historyArmTimer = null;
+    let attachmentSequence = 0;
+
+    function openHistoryDb() {
+        if (historyDbPromise) {
+            return historyDbPromise;
+        }
+        historyDbPromise = new Promise((resolve, reject) => {
+            if (!window.indexedDB) {
+                reject(new Error('IndexedDB is unavailable'));
+                return;
+            }
+            let request;
+            try {
+                request = window.indexedDB.open(HISTORY_DB_NAME, 1);
+            } catch (error) {
+                reject(error);
+                return;
+            }
+            request.onupgradeneeded = () => {
+                const db = request.result;
+                if (!db.objectStoreNames.contains(HISTORY_STORE_NAME)) {
+                    const store = db.createObjectStore(HISTORY_STORE_NAME, { keyPath: 'id' });
+                    store.createIndex('updatedAt', 'updatedAt', { unique: false });
+                }
+            };
+            request.onsuccess = () => {
+                const db = request.result;
+                db.onversionchange = () => db.close();
+                resolve(db);
+            };
+            request.onerror = () => reject(request.error || new Error('无法打开历史记录数据库'));
+            request.onblocked = () => reject(new Error('历史记录数据库被其他页面占用'));
+        });
+        historyDbPromise.catch(() => {
+            historyDbPromise = null;
+        });
+        return historyDbPromise;
+    }
+
+    function idbRequestResult(request) {
+        return new Promise((resolve, reject) => {
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error || new Error('历史记录读写失败'));
+        });
+    }
+
+    function idbTransactionDone(transaction) {
+        return new Promise((resolve, reject) => {
+            transaction.oncomplete = () => resolve();
+            transaction.onerror = () => reject(transaction.error || new Error('历史记录读写失败'));
+            transaction.onabort = () => reject(transaction.error || new Error('历史记录读写被中断'));
+        });
+    }
+
+    function warnHistoryStorage(error) {
+        console.warn('History storage unavailable:', error);
+        if (!historyStorageWarned) {
+            historyStorageWarned = true;
+            toast('历史记录暂时无法读写此浏览器，但仍可正常对话。', 'info');
+        }
+    }
+
+    async function getAllHistoryRecords() {
+        const db = await openHistoryDb();
+        const transaction = db.transaction(HISTORY_STORE_NAME, 'readonly');
+        const records = await idbRequestResult(transaction.objectStore(HISTORY_STORE_NAME).getAll());
+        return Array.isArray(records) ? records : [];
+    }
+
+    async function pruneHistoryDb(db) {
+        const transaction = db.transaction(HISTORY_STORE_NAME, 'readonly');
+        const all = await idbRequestResult(transaction.objectStore(HISTORY_STORE_NAME).getAll());
+        if (all.length <= MAX_HISTORY_RECORDS) {
+            return;
+        }
+        all.sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+        const extras = all.slice(0, all.length - MAX_HISTORY_RECORDS);
+        const cleanup = db.transaction(HISTORY_STORE_NAME, 'readwrite');
+        const done = idbTransactionDone(cleanup);
+        for (const item of extras) {
+            if (item && item.id) {
+                cleanup.objectStore(HISTORY_STORE_NAME).delete(item.id);
+            }
+        }
+        await done;
+    }
+
+    async function historyPutRecord(record) {
+        const db = await openHistoryDb();
+        const transaction = db.transaction(HISTORY_STORE_NAME, 'readwrite');
+        const done = idbTransactionDone(transaction);
+        transaction.objectStore(HISTORY_STORE_NAME).put(record);
+        await done;
+        await pruneHistoryDb(db);
+    }
+
+    async function historyDeleteRecordsFromDb(ids) {
+        const db = await openHistoryDb();
+        const transaction = db.transaction(HISTORY_STORE_NAME, 'readwrite');
+        const done = idbTransactionDone(transaction);
+        for (const id of ids) {
+            transaction.objectStore(HISTORY_STORE_NAME).delete(id);
+        }
+        await done;
+    }
+
+    async function historyClearDb() {
+        const db = await openHistoryDb();
+        const transaction = db.transaction(HISTORY_STORE_NAME, 'readwrite');
+        const done = idbTransactionDone(transaction);
+        transaction.objectStore(HISTORY_STORE_NAME).clear();
+        await done;
+    }
+
+    async function refreshHistoryRecords(options = {}) {
+        const shouldRender = options.render !== false;
+        state.historyLoading = true;
+        try {
+            const records = await getAllHistoryRecords();
+            state.historyRecords = records
+                .filter((record) => record && typeof record.id === 'string' && Array.isArray(record.messages))
+                .map((record) => normalizeHistoryRecord(record))
+                .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        } catch (error) {
+            state.historyRecords = [];
+            warnHistoryStorage(error);
+        } finally {
+            state.historyLoading = false;
+            updateHistoryCount();
+            if (shouldRender && state.historyOpen) {
+                renderHistoryList();
+            }
+        }
+    }
+
+    function updateHistoryButtonHint() {
+        if (!els.historyButton) {
+            return;
+        }
+        let hint;
+        if (state.teacherMode) {
+            hint = '教师模式对话不保存；请先退出教师模式再查看历史记录';
+        } else if (state.isSending) {
+            hint = '请等待当前回答完成后再查看历史对话';
+        } else if (state.attachmentBusy) {
+            hint = '正在处理图片，请稍候';
+        } else if (state.historyRecords.length > 0) {
+            hint = `查看本机历史对话（${state.historyRecords.length} 条）`;
+        } else {
+            hint = '查看本机历史对话';
+        }
+        els.historyButton.title = hint;
+    }
+
+    function updateHistoryCount() {
+        const count = state.historyRecords.length;
+        if (els.historyCount) {
+            els.historyCount.textContent = count > 99 ? '99+' : String(count);
+            els.historyCount.hidden = count === 0;
+        }
+        updateHistoryButtonHint();
+    }
+
+    function onHistoryButtonClick() {
+        if (!state.features.history) {
+            toast('历史对话功能需要 Cloudflare 在线版支持。', 'info');
+            return;
+        }
+        if (state.teacherMode) {
+            toast('教师模式对话不保存；请先退出教师模式，再查看历史记录。', 'info');
+            return;
+        }
+        if (!state.ready) {
+            toast('学科模块尚未加载完成，请稍后重试。', 'info');
+            return;
+        }
+        if (state.isSending) {
+            toast('请等待当前回答完成后再查看历史对话。', 'info');
+            return;
+        }
+        if (state.attachmentBusy) {
+            toast('正在处理图片，请稍候。', 'info');
+            return;
+        }
+        openHistoryDrawer();
+    }
+
+    function openHistoryDrawer() {
+        if (state.historyOpen) {
+            return;
+        }
+        closeModuleMenu(false);
+        if (state.sidebarOpen) {
+            setSidebarOpen(false);
+        }
+        clearTimeout(historyArmTimer);
+        historyArmTimer = null;
+        state.historyOpen = true;
+        state.historySearch = '';
+        state.historyArmedDeleteId = null;
+        state.historyClearArmed = false;
+        els.historySearch.value = '';
+        els.historyButton.setAttribute('aria-expanded', 'true');
+        els.historyBackdrop.hidden = false;
+        els.historyDrawer.hidden = false;
+        void els.historyDrawer.offsetWidth;
+        els.historyBackdrop.classList.add('visible');
+        els.historyDrawer.classList.add('open');
+        renderHistoryList();
+        refreshHistoryRecords({ render: true });
+        window.setTimeout(() => {
+            if (state.historyOpen) {
+                els.historySearch.focus({ preventScroll: true });
+            }
+        }, 90);
+    }
+
+    function closeHistoryDrawer(returnFocus) {
+        if (!state.historyOpen) {
+            return;
+        }
+        clearTimeout(historyArmTimer);
+        historyArmTimer = null;
+        state.historyOpen = false;
+        state.historyArmedDeleteId = null;
+        state.historyClearArmed = false;
+        els.historyDrawer.classList.remove('open');
+        els.historyBackdrop.classList.remove('visible');
+        els.historyDrawer.hidden = true;
+        els.historyBackdrop.hidden = true;
+        els.historyButton.setAttribute('aria-expanded', 'false');
+        els.historyList.replaceChildren();
+        if (returnFocus && state.ready) {
+            els.historyButton.focus({ preventScroll: true });
+        }
+    }
+
+    function resetHistoryArming() {
+        clearTimeout(historyArmTimer);
+        historyArmTimer = null;
+        state.historyArmedDeleteId = null;
+        state.historyClearArmed = false;
+    }
+
+    function armHistoryResetTimer() {
+        clearTimeout(historyArmTimer);
+        historyArmTimer = window.setTimeout(() => {
+            historyArmTimer = null;
+            state.historyArmedDeleteId = null;
+            state.historyClearArmed = false;
+            if (state.historyOpen) {
+                renderHistoryList();
+            }
+        }, 4200);
+    }
+
+    function onHistorySearchInput() {
+        state.historySearch = els.historySearch.value;
+        resetHistoryArming();
+        renderHistoryList();
+    }
+
+    function historyGroupLabel(timestamp) {
+        const date = new Date(timestamp);
+        if (Number.isNaN(date.getTime())) {
+            return '更早';
+        }
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const yesterday = new Date(today.getTime());
+        yesterday.setDate(yesterday.getDate() - 1);
+        const day = new Date(date.getTime());
+        day.setHours(0, 0, 0, 0);
+        if (day.getTime() === today.getTime()) {
+            return '今天';
+        }
+        if (day.getTime() === yesterday.getTime()) {
+            return '昨天';
+        }
+        return '更早';
+    }
+
+    function formatHistoryItemTime(timestamp, groupLabel) {
+        const date = new Date(timestamp);
+        if (Number.isNaN(date.getTime())) {
+            return '';
+        }
+        const hours = String(date.getHours()).padStart(2, '0');
+        const minutes = String(date.getMinutes()).padStart(2, '0');
+        if (groupLabel === '今天' || groupLabel === '昨天') {
+            return `${hours}:${minutes}`;
+        }
+        return `${date.getMonth() + 1}月${date.getDate()}日`;
+    }
+
+    function historySearchText(record) {
+        const pieces = [record.title || '', record.subjectName || '', record.moduleName || ''];
+        for (const message of record.messages || []) {
+            if (!message) {
+                continue;
+            }
+            if (typeof message.content === 'string') {
+                pieces.push(message.content);
+            }
+            if (message.recognized) {
+                pieces.push(message.recognized.questionText || '', message.recognized.figureDescription || '');
+            }
+        }
+        return pieces.join(' ').toLowerCase();
+    }
+
+    function conversationPreview(record) {
+        const messages = Array.isArray(record.messages) ? record.messages : [];
+        const lastAssistant = [...messages].reverse().find((message) => message && message.role === 'assistant');
+        let raw = lastAssistant && typeof lastAssistant.content === 'string' ? lastAssistant.content : '';
+        if (!raw) {
+            const firstUser = messages.find((message) => message && message.role === 'user');
+            if (firstUser) {
+                raw = (firstUser.recognized && firstUser.recognized.questionText) || firstUser.content || '包含题目图片';
+            }
+        }
+        raw = stripMathForSummary(raw);
+        if (!raw) {
+            return '包含题目图片，等待继续提问';
+        }
+        return raw.length > 74 ? `${raw.slice(0, 74)}…` : raw;
+    }
+
+    function stripMathForSummary(text) {
+        return String(text || '')
+            .replace(/```[\s\S]*?```/g, ' [公式/代码] ')
+            .replace(/\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '($1)/($2)')
+            .replace(/\\sqrt\s*\{([^{}]*)\}/g, '√($1)')
+            .replace(/\\left|\\right/g, '')
+            .replace(/\\[()\[\]]/g, ' ')
+            .replace(/\\[a-zA-Z]+/g, ' ')
+            .replace(/\\/g, ' ')
+            .replace(/[{}^_$]/g, ' ')
+            .replace(/[#>*`~]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .replace(/\s+([，。；：？！、）】])/g, '$1')
+            .replace(/([（【])\s+/g, '$1')
+            .trim();
+    }
+
+    function createHistoryEmptyState(query) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'history-empty';
+        wrapper.setAttribute('role', 'status');
+        const icon = document.createElement('div');
+        icon.className = 'history-empty-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7.5V12l3 2"/></svg>';
+        const title = document.createElement('p');
+        title.className = 'history-empty-title';
+        const desc = document.createElement('p');
+        desc.className = 'history-empty-desc';
+        if (query) {
+            title.textContent = '没有找到相关对话';
+            desc.textContent = '换个关键词试试，或清空搜索查看全部记录。';
+        } else {
+            title.textContent = '还没有历史对话';
+            desc.textContent = '在正常模式下提问或上传题目图片，回答结束后会自动保存在这里，仅保存在当前浏览器。';
+        }
+        wrapper.append(icon, title, desc);
+        return wrapper;
+    }
+
+    function buildHistoryItem(record, groupLabel) {
+        const item = document.createElement('article');
+        item.className = `history-item${record.id === state.historyId ? ' is-active' : ''}`;
+        item.setAttribute('role', 'listitem');
+        item.dataset.historyId = record.id;
+
+        const openButton = document.createElement('button');
+        openButton.type = 'button';
+        openButton.className = 'history-open';
+        openButton.dataset.action = 'open';
+        openButton.dataset.historyId = record.id;
+        openButton.setAttribute('aria-label', `打开历史对话：${record.title || '未命名对话'}`);
+
+        const title = document.createElement('span');
+        title.className = 'history-item-title';
+        title.textContent = record.title || '未命名对话';
+
+        const meta = document.createElement('span');
+        meta.className = 'history-item-meta';
+        const tag = document.createElement('span');
+        tag.className = 'history-tag';
+        const moduleLabel = [record.subjectName, record.moduleName].filter(Boolean).join(' · ') || '历史对话';
+        tag.textContent = moduleLabel;
+        tag.title = moduleLabel;
+        const questionCount = record.messages.filter((message) => message && message.role === 'user').length;
+        const count = document.createElement('span');
+        count.textContent = `${questionCount} 个问题`;
+        meta.append(tag, count);
+        if (record.messages.some((message) => message && message.image)) {
+            const imageFlag = document.createElement('span');
+            imageFlag.className = 'history-image-flag';
+            imageFlag.textContent = '含图片';
+            meta.append(imageFlag);
+        }
+        const time = document.createElement('span');
+        time.className = 'history-time';
+        time.textContent = formatHistoryItemTime(record.updatedAt, groupLabel);
+        meta.append(time);
+
+        const preview = document.createElement('p');
+        preview.className = 'history-item-preview';
+        preview.textContent = conversationPreview(record);
+
+        openButton.append(title, meta, preview);
+
+        const deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.className = 'history-delete';
+        deleteButton.dataset.action = 'delete';
+        deleteButton.dataset.historyId = record.id;
+        const armed = state.historyArmedDeleteId === record.id;
+        deleteButton.classList.toggle('is-armed', armed);
+        deleteButton.textContent = armed ? '确认删除' : '删除';
+        deleteButton.setAttribute('aria-label', armed ? `再次点击确认删除：${record.title || '未命名对话'}` : `删除历史对话：${record.title || '未命名对话'}`);
+        item.append(openButton, deleteButton);
+        return item;
+    }
+
+    function renderHistoryList() {
+        if (!state.historyOpen) {
+            return;
+        }
+        const query = state.historySearch.trim().toLowerCase();
+        const records = state.historyRecords.filter((record) => !query || historySearchText(record).includes(query));
+        els.historyClear.disabled = state.historyRecords.length === 0 || state.isSending;
+        els.historyClear.textContent = state.historyClearArmed ? '确认清空全部' : '清空全部';
+        els.historyClear.classList.toggle('is-armed', state.historyClearArmed);
+        els.historyList.replaceChildren();
+        if (!records.length) {
+            els.historyList.append(createHistoryEmptyState(query));
+            return;
+        }
+        const groups = new Map();
+        for (const record of records) {
+            const label = historyGroupLabel(record.updatedAt);
+            if (!groups.has(label)) {
+                groups.set(label, []);
+            }
+            groups.get(label).push(record);
+        }
+        const fragment = document.createDocumentFragment();
+        for (const [label, items] of groups) {
+            const section = document.createElement('section');
+            section.className = 'history-group';
+            section.setAttribute('role', 'presentation');
+            const heading = document.createElement('h3');
+            heading.className = 'history-group-title';
+            heading.textContent = label;
+            section.append(heading);
+            for (const record of items) {
+                section.append(buildHistoryItem(record, label));
+            }
+            fragment.append(section);
+        }
+        els.historyList.append(fragment);
+    }
+
+    function onHistoryListClick(event) {
+        const button = event.target instanceof Element ? event.target.closest('button[data-action]') : null;
+        if (!button) {
+            return;
+        }
+        const id = button.dataset.historyId;
+        if (button.dataset.action === 'open') {
+            openHistoryConversation(id);
+        } else if (button.dataset.action === 'delete') {
+            onHistoryDeleteRequest(id);
+        }
+    }
+
+    function resetActiveConversationAfterDelete() {
+        state.messages = [];
+        state.conversationId = null;
+        state.historyId = null;
+        renderEmptyState();
+        renderMessages();
+        updateSendState();
+    }
+
+    async function onHistoryDeleteRequest(id) {
+        if (state.isSending) {
+            toast('请等待当前回答完成后再管理历史对话。', 'info');
+            return;
+        }
+        const record = state.historyRecords.find((item) => item.id === id);
+        if (!record) {
+            return;
+        }
+        if (state.historyArmedDeleteId !== id) {
+            resetHistoryArming();
+            state.historyArmedDeleteId = id;
+            renderHistoryList();
+            armHistoryResetTimer();
+            const button = Array.from(els.historyList.querySelectorAll('button[data-action="delete"]')).find((item) => item.dataset.historyId === id);
+            if (button) {
+                button.focus({ preventScroll: true });
+            }
+            return;
+        }
+        resetHistoryArming();
+        try {
+            await historyDeleteRecordsFromDb([id]);
+        } catch (error) {
+            warnHistoryStorage(error);
+            toast('删除失败，请稍后重试。', 'error');
+            return;
+        }
+        state.historyRecords = state.historyRecords.filter((item) => item.id !== id);
+        if (state.historyId === id) {
+            resetActiveConversationAfterDelete();
+        }
+        updateHistoryCount();
+        if (state.historyOpen) {
+            renderHistoryList();
+            const nextButton = els.historyList.querySelector('button[data-action="open"]');
+            if (nextButton) {
+                nextButton.focus({ preventScroll: true });
+            } else {
+                els.historySearch.focus({ preventScroll: true });
+            }
+        }
+        toast('已删除这条历史对话。', 'success');
+    }
+
+    async function onHistoryClearClick() {
+        if (state.historyRecords.length === 0 || state.isSending) {
+            return;
+        }
+        if (!state.historyClearArmed) {
+            resetHistoryArming();
+            state.historyClearArmed = true;
+            renderHistoryList();
+            armHistoryResetTimer();
+            return;
+        }
+        resetHistoryArming();
+        try {
+            await historyClearDb();
+        } catch (error) {
+            warnHistoryStorage(error);
+            toast('清空失败，请稍后重试。', 'error');
+            return;
+        }
+        const hadActive = Boolean(state.historyId);
+        state.historyRecords = [];
+        if (hadActive) {
+            resetActiveConversationAfterDelete();
+        }
+        updateHistoryCount();
+        if (state.historyOpen) {
+            renderHistoryList();
+        }
+        toast('已清空本机历史对话。', 'success');
+    }
+
+    async function openHistoryConversation(id) {
+        if (state.isSending) {
+            toast('请等待当前回答完成后再打开历史对话。', 'info');
+            return;
+        }
+        const record = state.historyRecords.find((item) => item.id === id);
+        if (!record) {
+            toast('这条历史对话已不存在。', 'info');
+            refreshHistoryRecords({ render: true });
+            return;
+        }
+        const module = moduleById(record.moduleId);
+        if (module) {
+            state.activeModuleId = module.id;
+            state.activeSubjectId = module.subjectId;
+            state.lastModuleBySubject.set(module.subjectId, module.id);
+            safeStorageSet('gaokao.module', module.id);
+        }
+        state.historyId = record.id;
+        state.messages = cloneHistoryMessagesForRuntime(record.messages);
+        state.conversationId = typeof record.conversationId === 'string' && record.conversationId
+            ? record.conversationId : null;
+        state.attachmentBusy = false;
+        attachmentSequence += 1;
+        els.imageInput.value = '';
+        state.attachment = null;
+        els.messageInput.value = '';
+        adjustTextarea();
+        renderAttachmentPreview();
+        updateCharCount();
+        closeHistoryDrawer(false);
+        closeModuleMenu(false);
+        renderSubjectNavigation();
+        renderModuleNavigation();
+        renderEmptyState();
+        renderMessages();
+        updateComposerForMode();
+        updateSendState();
+        scrollToBottom('auto');
+        window.setTimeout(() => {
+            if (!state.isSending && !state.teacherMode) {
+                els.messageInput.focus({ preventScroll: true });
+            }
+        }, 90);
+    }
+
+    function shortTitle(text, maxLength = 25) {
+        const normalized = stripMathForSummary(text);
+        if (!normalized) {
+            return '';
+        }
+        return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}…` : normalized;
+    }
+
+    function buildHistoryTitle(firstUser, module) {
+        if (firstUser && firstUser.recognized) {
+            const fromRecognized = shortTitle(firstUser.recognized.questionText || firstUser.recognized.figureDescription);
+            if (fromRecognized) {
+                return fromRecognized;
+            }
+        }
+        if (firstUser && firstUser.content) {
+            const fromText = shortTitle(firstUser.content);
+            if (fromText) {
+                return fromText;
+            }
+        }
+        if (firstUser && firstUser.image) {
+            return `图片题目 · ${(module && module.name) || '学科提问'}`;
+        }
+        return '新的学习对话';
+    }
+
+    function generateHistoryId() {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+            return window.crypto.randomUUID();
+        }
+        return `h-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    function normalizeRecognized(raw) {
+        if (!raw || typeof raw !== 'object') {
+            return null;
+        }
+        const clip = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+        return {
+            questionText: clip(raw.questionText, 5000),
+            figureDescription: clip(raw.figureDescription, 1800),
+            subjectHint: clip(raw.subjectHint, 24),
+        };
+    }
+
+    function normalizeImage(raw) {
+        if (!raw || typeof raw !== 'object') {
+            return null;
+        }
+        if (typeof raw.dataUrl !== 'string' || !HISTORY_IMAGE_PATTERN.test(raw.dataUrl)) {
+            return null;
+        }
+        return {
+            dataUrl: raw.dataUrl,
+            name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.slice(0, 100) : '题目图片.jpg',
+        };
+    }
+
+    function normalizeHistoryMessages(rawMessages) {
+        if (!Array.isArray(rawMessages)) {
+            return [];
+        }
+        const messages = [];
+        for (const raw of rawMessages) {
+            if (!raw || (raw.role !== 'user' && raw.role !== 'assistant') || typeof raw.content !== 'string') {
+                continue;
+            }
+            if (raw.role === 'assistant') {
+                const meta = raw.meta && typeof raw.meta === 'object' ? raw.meta : {};
+                messages.push({
+                    role: 'assistant',
+                    content: raw.content.slice(0, 20000),
+                    meta: {
+                        mode: meta.mode === 'teacher' ? 'teacher' : 'normal',
+                        subjectName: typeof meta.subjectName === 'string' ? meta.subjectName.slice(0, 60) : '',
+                        moduleName: typeof meta.moduleName === 'string' ? meta.moduleName.slice(0, 60) : '',
+                        blocked: Boolean(meta.blocked),
+                    },
+                });
+                continue;
+            }
+            const image = normalizeImage(raw.image);
+            const recognized = normalizeRecognized(raw.recognized);
+            if (!raw.content && !image) {
+                continue;
+            }
+            const message = { role: 'user', content: raw.content.slice(0, 5000) };
+            if (image) {
+                message.image = image;
+            }
+            if (recognized) {
+                message.recognized = recognized;
+            }
+            messages.push(message);
+        }
+        return messages;
+    }
+
+    function normalizeHistoryRecord(record) {
+        const messages = normalizeHistoryMessages(record.messages);
+        const firstUser = messages.find((message) => message.role === 'user');
+        return {
+            id: String(record.id),
+            title: typeof record.title === 'string' && record.title.trim()
+                ? record.title.slice(0, 80) : (shortTitle(firstUser && firstUser.content) || '历史对话'),
+            createdAt: Number.isFinite(record.createdAt) ? record.createdAt : Date.now(),
+            updatedAt: Number.isFinite(record.updatedAt) ? record.updatedAt : (Number.isFinite(record.createdAt) ? record.createdAt : Date.now()),
+            moduleId: typeof record.moduleId === 'string' ? record.moduleId : null,
+            subjectId: typeof record.subjectId === 'string' ? record.subjectId : null,
+            subjectName: typeof record.subjectName === 'string' ? record.subjectName.slice(0, 60) : '',
+            moduleName: typeof record.moduleName === 'string' ? record.moduleName.slice(0, 60) : '',
+            conversationId: typeof record.conversationId === 'string' ? record.conversationId : null,
+            messages,
+        };
+    }
+
+    function cloneHistoryMessagesForRuntime(rawMessages) {
+        return normalizeHistoryMessages(rawMessages);
+    }
+
+    function serializeHistoryUserMessage(message) {
+        const copy = { role: 'user', content: typeof message.content === 'string' ? message.content : '' };
+        if (message.image && typeof message.image.dataUrl === 'string') {
+            copy.image = { dataUrl: message.image.dataUrl, name: message.image.name || '题目图片.jpg' };
+        }
+        if (message.recognized) {
+            copy.recognized = normalizeRecognized(message.recognized);
+        }
+        return copy;
+    }
+
+    async function persistCurrentConversation() {
+        if (state.teacherMode || state.messages.length === 0) {
+            return;
+        }
+        const module = activeModule();
+        if (!module) {
+            return;
+        }
+        const firstUser = state.messages.find((message) => message.role === 'user');
+        if (!firstUser) {
+            return;
+        }
+        const now = Date.now();
+        const existing = state.historyId
+            ? state.historyRecords.find((item) => item.id === state.historyId) : null;
+        const id = state.historyId || generateHistoryId();
+        const record = {
+            id,
+            title: existing && existing.title ? existing.title : buildHistoryTitle(firstUser, module),
+            createdAt: existing ? existing.createdAt : now,
+            updatedAt: now,
+            moduleId: module.id,
+            subjectId: module.subjectId,
+            subjectName: module.subjectName,
+            moduleName: module.name,
+            conversationId: state.conversationId || null,
+            messages: state.messages
+                .filter((message) => message && (message.role === 'user' || message.role === 'assistant'))
+                .map((message) => {
+                    if (message.role === 'user') {
+                        return serializeHistoryUserMessage(message);
+                    }
+                    const meta = message.meta || {};
+                    return {
+                        role: 'assistant',
+                        content: message.content,
+                        meta: {
+                            mode: meta.mode === 'teacher' ? 'teacher' : 'normal',
+                            subjectName: meta.subjectName || '',
+                            moduleName: meta.moduleName || '',
+                            blocked: Boolean(meta.blocked),
+                        },
+                    };
+                }),
+        };
+        state.historyId = id;
+        try {
+            await historyPutRecord(record);
+            const merged = [record, ...state.historyRecords.filter((item) => item.id !== id)]
+                .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            state.historyRecords = merged.slice(0, MAX_HISTORY_RECORDS);
+            updateHistoryCount();
+            if (state.historyOpen) {
+                renderHistoryList();
+            }
+        } catch (error) {
+            warnHistoryStorage(error);
+        }
+    }
+
+
+    function renderAttachmentPreview() {
+        if (!state.attachment) {
+            els.composerAttachment.hidden = true;
+            els.attachmentImage.removeAttribute('src');
+            return;
+        }
+        const attachment = state.attachment;
+        els.composerAttachment.hidden = false;
+        els.attachmentImage.src = attachment.dataUrl;
+        els.attachmentImage.alt = `待上传的题目图片预览：${attachment.name}`;
+        const sizeKb = Math.max(1, Math.round((attachment.size || 0) / 1024));
+        const dimensions = attachment.width && attachment.height ? `${attachment.width}×${attachment.height} · ` : '';
+        const statusText = state.attachmentBusy
+            ? '正在处理图片…'
+            : state.teacherMode ? '将结合图片直接回答' : '将先识别题目，再给出解析';
+        els.attachmentStatus.textContent = `${dimensions}${sizeKb} KB · ${statusText}`;
+    }
+
+    function clearAttachment() {
+        attachmentSequence += 1;
+        state.attachment = null;
+        els.imageInput.value = '';
+        renderAttachmentPreview();
+    }
+
+    function removeAttachmentAndFocus() {
+        if (state.isSending || state.attachmentBusy) {
+            return;
+        }
+        clearAttachment();
+        updateSendState();
+        els.messageInput.focus();
+    }
+
+    function onImageInputChange() {
+        const file = els.imageInput.files && els.imageInput.files[0];
+        els.imageInput.value = '';
+        if (file) {
+            acceptImageFile(file);
+        }
+    }
+
+    function loadImageFromFile(file) {
+        return new Promise((resolve, reject) => {
+            let url;
+            try {
+                url = URL.createObjectURL(file);
+            } catch (error) {
+                reject(new Error('无法读取这张图片，请换一张图片重试。'));
+                return;
+            }
+            const image = new Image();
+            image.decoding = 'async';
+            image.onload = () => resolve({ image, url });
+            image.onerror = () => {
+                URL.revokeObjectURL(url);
+                reject(new Error('无法读取这张图片，请换一张 JPG、PNG 或 WebP 图片。'));
+            };
+            image.src = url;
+        });
+    }
+
+    function canvasToBlob(canvas, type, quality) {
+        return new Promise((resolve) => {
+            try {
+                canvas.toBlob((blob) => resolve(blob), type, quality);
+            } catch (error) {
+                resolve(null);
+            }
+        });
+    }
+
+    function blobToDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('图片读取失败，请重试。'));
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    async function prepareImageAttachment(file) {
+        if (file.size > MAX_IMAGE_SOURCE_BYTES) {
+            throw new Error('图片超过 25MB，请选择小一点的图片或先裁剪。');
+        }
+        const loaded = await loadImageFromFile(file);
+        try {
+            const image = loaded.image;
+            const width = image.naturalWidth || image.width;
+            const height = image.naturalHeight || image.height;
+            if (!width || !height) {
+                throw new Error('图片尺寸异常，请换一张图片重试。');
+            }
+            const maxDimension = 1600;
+            const scale = Math.min(1, maxDimension / width, maxDimension / height);
+            const targetWidth = Math.max(1, Math.round(width * scale));
+            const targetHeight = Math.max(1, Math.round(height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = targetWidth;
+            canvas.height = targetHeight;
+            const context = canvas.getContext('2d');
+            if (!context) {
+                throw new Error('当前浏览器无法处理图片，请换一个浏览器重试。');
+            }
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, targetWidth, targetHeight);
+            context.imageSmoothingEnabled = true;
+            context.imageSmoothingQuality = 'high';
+            context.drawImage(image, 0, 0, targetWidth, targetHeight);
+            let blob = await canvasToBlob(canvas, 'image/jpeg', 0.84);
+            if (!blob) {
+                throw new Error('图片压缩失败，请换一张图片重试。');
+            }
+            if (blob.size > 2.5 * 1024 * 1024) {
+                blob = await canvasToBlob(canvas, 'image/jpeg', 0.7);
+            }
+            if (!blob || blob.size > 4 * 1024 * 1024) {
+                throw new Error('图片压缩后仍然偏大，请裁剪画面后重试。');
+            }
+            const dataUrl = await blobToDataUrl(blob);
+            const baseName = String(file.name || '题目图片').replace(/\.[^.]+$/, '').slice(0, 60) || '题目图片';
+            return {
+                blob,
+                dataUrl,
+                name: `${baseName}.jpg`,
+                originalName: file.name || '',
+                width: targetWidth,
+                height: targetHeight,
+                size: blob.size,
+            };
+        } finally {
+            URL.revokeObjectURL(loaded.url);
+        }
+    }
+
+    async function acceptImageFile(file) {
+        if (!state.features.images) {
+            toast('图片识题功能需要 Cloudflare 在线版支持。', 'info');
+            return;
+        }
+        if (!state.ready) {
+            toast('学科模块尚未加载完成，请稍后重试。', 'info');
+            return;
+        }
+        if (state.isSending || state.attachmentBusy) {
+            toast('请等待当前回答完成后再更换图片。', 'info');
+            return;
+        }
+        if (!file || !file.type || !file.type.startsWith('image/')) {
+            toast('请选择图片文件（支持 JPG、PNG、WebP）。', 'error');
+            return;
+        }
+        const requestId = ++attachmentSequence;
+        state.attachmentBusy = true;
+        updateSendState();
+        try {
+            const prepared = await prepareImageAttachment(file);
+            if (requestId !== attachmentSequence) {
+                return;
+            }
+            state.attachmentBusy = false;
+            state.attachment = prepared;
+            renderAttachmentPreview();
+            updateSendState();
+            if (!els.messageInput.value.trim()) {
+                els.messageInput.focus({ preventScroll: true });
+            }
+            toast(state.teacherMode ? '图片已添加，将结合图片直接回答。' : '图片已添加，将先识别题目再给出解析。', 'success');
+        } catch (error) {
+            if (requestId !== attachmentSequence) {
+                return;
+            }
+            state.attachmentBusy = false;
+            updateSendState();
+            toast(error && error.message ? error.message : '图片处理失败，请换一张图片重试。', 'error');
+        }
+    }
+
+    function onComposerPaste(event) {
+        if (!state.features.images) {
+            return;
+        }
+        const clipboard = event.clipboardData;
+        if (!clipboard || !clipboard.items) {
+            return;
+        }
+        const imageItem = Array.from(clipboard.items).find((item) => item.kind === 'file' && item.type.startsWith('image/'));
+        if (!imageItem) {
+            return;
+        }
+        if (!state.ready || state.isSending || state.attachmentBusy) {
+            return;
+        }
+        const file = imageItem.getAsFile();
+        if (!file) {
+            return;
+        }
+        event.preventDefault();
+        acceptImageFile(file);
+    }
+
+    function hasDraggedFiles(event) {
+        return Boolean(event.dataTransfer && Array.from(event.dataTransfer.types || []).includes('Files'));
+    }
+
+    function onDocumentDragEnter(event) {
+        if (!hasDraggedFiles(event) || !state.ready || !state.features.images) {
+            return;
+        }
+        event.preventDefault();
+        state.dragDepth += 1;
+        if (!state.isSending && !state.attachmentBusy) {
+            els.imageDropOverlay.hidden = false;
+        }
+    }
+
+    function onDocumentDragOver(event) {
+        if (!hasDraggedFiles(event) || !state.ready || !state.features.images || state.isSending) {
+            return;
+        }
+        event.preventDefault();
+        event.dataTransfer.dropEffect = state.attachmentBusy ? 'none' : 'copy';
+        if (!state.attachmentBusy) {
+            els.imageDropOverlay.hidden = false;
+        }
+    }
+
+    function onDocumentDragLeave(event) {
+        if (!hasDraggedFiles(event)) {
+            return;
+        }
+        state.dragDepth = Math.max(0, state.dragDepth - 1);
+        if (state.dragDepth === 0) {
+            els.imageDropOverlay.hidden = true;
+        }
+    }
+
+    function onDocumentDrop(event) {
+        if (!hasDraggedFiles(event)) {
+            return;
+        }
+        event.preventDefault();
+        state.dragDepth = 0;
+        els.imageDropOverlay.hidden = true;
+        if (!state.features.images) {
+            toast('图片识题功能需要 Cloudflare 在线版支持。', 'info');
+            return;
+        }
+        if (!state.ready || state.isSending || state.attachmentBusy) {
+            toast('请等待当前回答完成后再添加图片。', 'info');
+            return;
+        }
+        const files = Array.from(event.dataTransfer.files || []);
+        const imageFile = files.find((file) => file.type.startsWith('image/'));
+        if (!imageFile) {
+            toast('请拖入 JPG、PNG 或 WebP 格式的题目图片。', 'error');
+            return;
+        }
+        acceptImageFile(imageFile);
+    }
+
+    function openImageLightbox(dataUrl, name) {
+        if (typeof dataUrl !== 'string' || !HISTORY_IMAGE_PATTERN.test(dataUrl)) {
+            return;
+        }
+        state.lightboxReturnFocus = document.activeElement && typeof document.activeElement.focus === 'function'
+            ? document.activeElement : null;
+        state.lightboxOpen = true;
+        els.imageLightboxImage.src = dataUrl;
+        els.imageLightboxImage.alt = `题目图片大图：${name || '上传的图片'}`;
+        els.imageLightboxCaption.textContent = name || '题目图片';
+        els.imageLightbox.hidden = false;
+        els.imageLightboxClose.focus({ preventScroll: true });
+    }
+
+    function closeImageLightbox() {
+        if (!state.lightboxOpen) {
+            return;
+        }
+        state.lightboxOpen = false;
+        els.imageLightbox.hidden = true;
+        els.imageLightboxImage.removeAttribute('src');
+        els.imageLightboxImage.alt = '';
+        els.imageLightboxCaption.textContent = '';
+        const target = state.lightboxReturnFocus;
+        state.lightboxReturnFocus = null;
+        if (target && typeof target.focus === 'function' && document.contains(target) && !target.closest('[hidden]')) {
+            target.focus({ preventScroll: true });
+        }
+    }
+
+    function onImageLightboxClick(event) {
+        if (event.target === els.imageLightbox) {
+            closeImageLightbox();
         }
     }
 

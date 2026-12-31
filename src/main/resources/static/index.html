@@ -65,7 +65,7 @@
 
         <div class="sidebar-foot">
             <span class="local-dot"></span>
-            <span>云端模型推理 · 对话仅保留在本次会话</span>
+            <span>云端模型推理 · 正常模式记录保存在本机</span>
         </div>
     </aside>
 
@@ -94,6 +94,15 @@
                     <span class="pill-dot" aria-hidden="true"></span>
                     <span id="modePillText">仅限高中九科</span>
                 </span>
+                <button class="history-button" id="historyButton" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="historyDrawer" title="查看本机历史对话">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 12a9 9 0 1 0 3-6.7"/>
+                        <path d="M3 4v5h5"/>
+                        <path d="M12 7.5V12l3 2"/>
+                    </svg>
+                    <span class="history-button-label">记录</span>
+                    <span class="history-count" id="historyCount" hidden>0</span>
+                </button>
                 <button class="new-chat-button" id="newChatButton" type="button">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
                         <path d="M12 5v14M5 12h14"/>
@@ -141,6 +150,20 @@
             <form class="composer" id="chatForm" autocomplete="off" novalidate>
                 <label class="visually-hidden" for="messageInput">输入你的问题</label>
                 <textarea id="messageInput" rows="1" maxlength="4000" placeholder="输入数学题，或描述你卡住的地方…" aria-label="输入你的问题"></textarea>
+                <div class="composer-attachment" id="composerAttachment" hidden>
+                    <div class="attachment-thumb-wrap">
+                        <img id="attachmentImage" alt="待上传的题目图片预览">
+                    </div>
+                    <div class="attachment-info">
+                        <span class="attachment-label">题目图片</span>
+                        <span class="attachment-status" id="attachmentStatus">将先识别题目，再给出解析</span>
+                    </div>
+                    <button class="attachment-remove" id="attachmentRemove" type="button" aria-label="移除已选择的图片" title="移除图片">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                            <path d="M6 6l12 12M18 6 6 18"/>
+                        </svg>
+                    </button>
+                </div>
                 <div class="composer-bottom">
                     <div class="composer-module-wrap">
                         <button class="composer-module" id="composerModule" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="composerModuleMenu" aria-label="切换学习模块" title="切换学习模块">
@@ -168,6 +191,14 @@
                             </div>
                         </div>
                     </div>
+                    <button class="composer-attach" id="imageButton" type="button" aria-label="拍照或上传题目图片" title="拍照或上传题目图片">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1.1-1.7h6.4L16.3 6h1.2A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z"/>
+                            <circle cx="12" cy="13" r="3.3"/>
+                        </svg>
+                        <span class="composer-attach-label">传题</span>
+                    </button>
+                    <input class="visually-hidden" id="imageInput" type="file" accept="image/*" tabindex="-1" aria-hidden="true">
                     <span class="composer-hints">
                         <span class="char-count" id="charCount">0/4000</span>
                         <span class="hint-sep">·</span>
@@ -181,9 +212,61 @@
                     </button>
                 </div>
             </form>
-            <p class="disclaimer">回答由 AI 模型生成，仅供学习参考，请核对关键结论。</p>
+            <p class="disclaimer" id="disclaimerText">支持文字或拍照上传题目 · 回答由 AI 模型生成，仅供学习参考，请核对关键结论。</p>
         </footer>
     </main>
+</div>
+
+<button class="history-backdrop" id="historyBackdrop" type="button" aria-label="关闭历史记录" tabindex="-1" hidden></button>
+<aside class="history-drawer" id="historyDrawer" role="dialog" aria-modal="true" aria-labelledby="historyTitle" hidden>
+    <div class="history-head">
+        <div class="history-heading">
+            <p class="history-eyebrow">LEARNING TRAIL</p>
+            <h2 id="historyTitle">历史对话</h2>
+            <p class="history-subtitle">保存在此浏览器 · 仅正常模式</p>
+        </div>
+        <button class="history-close" id="historyClose" type="button" aria-label="关闭历史记录">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18"/>
+            </svg>
+        </button>
+    </div>
+    <div class="history-search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="m20 20-3.5-3.5"/>
+        </svg>
+        <input id="historySearch" type="search" placeholder="搜索题目、学科或模块…" aria-label="搜索历史对话" autocomplete="off" maxlength="80">
+    </div>
+    <div class="history-list" id="historyList" role="list" aria-label="历史对话列表"></div>
+    <div class="history-footer">
+        <p class="history-note" id="historyFootNote">历史记录只保存在当前浏览器，教师模式对话不会保存。</p>
+        <button class="history-clear" id="historyClear" type="button">清空全部</button>
+    </div>
+</aside>
+
+<div class="image-lightbox" id="imageLightbox" role="dialog" aria-modal="true" aria-label="查看题目图片大图" hidden>
+    <button class="image-lightbox-close" id="imageLightboxClose" type="button" aria-label="关闭大图">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"/>
+        </svg>
+    </button>
+    <img class="image-lightbox-image" id="imageLightboxImage" alt="">
+    <p class="image-lightbox-caption" id="imageLightboxCaption"></p>
+</div>
+
+<div class="image-drop-overlay" id="imageDropOverlay" aria-hidden="true" hidden>
+    <div class="image-drop-card">
+        <div class="image-drop-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1.1-1.7h6.4L16.3 6h1.2A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z"/>
+                <circle cx="12" cy="13" r="3.3"/>
+                <path d="M12 3v4m-2-2 2 2 2-2"/>
+            </svg>
+        </div>
+        <p class="image-drop-title">松开鼠标，上传题目图片</p>
+        <p class="image-drop-desc">支持 JPG / PNG / WebP，自动压缩并识别</p>
+    </div>
 </div>
 
 <div class="modal-backdrop" id="teacherModal" hidden>
