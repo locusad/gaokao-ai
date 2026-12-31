@@ -4,7 +4,8 @@
  * 该脚本在全新的无头 Edge 浏览器配置中运行：用 IndexedDB 写入 5 条测试夹具历史，
  * 验证分组、搜索、二次确认删除、清空、恢复含图片会话、KaTeX 排版、手机布局、
  * v1.4：教师模式记录写入本机历史、教师模式下可查看/恢复教师记录；正常模式只能看到锁定的教师记录；
- * 打开历史抽屉时隐藏“记录”数量角标，关闭后恢复；附件状态切换。
+ * v1.7：点开“记录”即把现有记录标为已读并清除数量角标，关闭/刷新后不恢复；只有之后新建记录才重新显示未读数量；
+ * 继续追问旧记录不重新亮角标；附件状态切换。
  * v1.5：传题来源菜单（手机拍照使用 capture=environment 的后置摄像头 input / 相册或文件），
  * 键盘导航与 Esc/焦点归还，真实手机视口菜单不溢出并生成截图。
  * v1.6：电脑端点击拍照传题使用网页内摄像头预览（getUserMedia + video + 拍摄 canvas → JPEG），
@@ -338,7 +339,15 @@ assert(overview.metas[0].includes('数学') && overview.metas[0].includes('含�
 assert(!overview.hasRawLatexInTitleOrPreview && overview.previews[0].includes('因为区间') && overview.previews[0].includes('-1'), '标题和回答摘要不暴露原始 LaTeX，摘要来自最新回答且保留负号');
 await page.locator('#historyClose').click();
 await page.waitForFunction(() => document.getElementById('historyDrawer').hidden === true, { timeout: 3000 });
-assert(!(await page.locator('#historyCount').isHidden()) && (await page.locator('#historyCount').innerText()) === '5', '关闭历史抽屉后恢复显示数量角标 5');
+assert(await page.locator('#historyCount').isHidden(), '关闭历史抽屉后角标保持清除（不再恢复显示 5）');
+const seenAtAfterOpen = await page.evaluate(() => localStorage.getItem('gaokao.historyBadgeSeenAt'));
+assert(Number(seenAtAfterOpen) > 0, '点开记录后已读时间写入 localStorage，角标在关闭后保持清零');
+
+// Reload: the cleared badge must stay hidden (read marker persists), while the 5 records still load.
+await page.reload({ waitUntil: 'domcontentloaded' });
+await waitReady(page);
+await page.waitForTimeout(300);
+assert(await page.locator('#historyCount').isHidden() && (await readDb(page)).length === 5, '刷新后 5 条历史记录仍存在，但已清除的角标不会重新出现');
 
 // Open the stored image conversation and verify restored rendering.
 await page.locator('#historyButton').click();
@@ -390,12 +399,12 @@ const englishItem = page.locator('#historyList .history-item').filter({ hasText:
 await englishItem.locator('.history-delete').click();
 assert((await englishItem.locator('.history-delete').innerText()) === '确认删除', '删除需要二次确认：第一次点击变为确认删除');
 await englishItem.locator('.history-delete').click();
-await page.waitForFunction(() => document.getElementById('historyCount').textContent === '4' && document.querySelectorAll('#historyList .history-item').length === 4, { timeout: 5000 });
+await page.waitForFunction(() => document.querySelectorAll('#historyList .history-item').length === 4, { timeout: 5000 });
 assert((await page.locator('#historyList .history-item').allInnerTexts()).every((t) => !t.includes('英语定语从句')), '二次确认后只删除目标记录，当前其他记录保留');
 const activeItem = page.locator('#historyList .history-item.is-active');
 await activeItem.locator('.history-delete').click();
 await activeItem.locator('.history-delete').click();
-await page.waitForFunction(() => document.getElementById('historyCount').textContent === '3' && document.querySelectorAll('#historyList .history-item').length === 3, { timeout: 5000 });
+await page.waitForFunction(() => document.querySelectorAll('#historyList .history-item').length === 3, { timeout: 5000 });
 assert(await page.evaluate(() => document.getElementById('emptyState').hidden === false && document.getElementById('messageList').hidden === true), '删除正在查看的历史会话后主区域回到空白新对话状态');
 await page.locator('#historyClose').click();
 await page.waitForFunction(() => document.getElementById('historyDrawer').hidden === true, { timeout: 3000 });
@@ -471,7 +480,7 @@ await page.waitForFunction(() => {
     return Boolean(bubble) && !document.querySelector('.message.pending, .message.assistant.streaming')
         && count.textContent === '1' && !count.hidden;
 }, { timeout: 10000 });
-assert(true, '教师模式回答完成后自动写入本机历史并显示角标 1');
+assert(true, '清空并清除角标后，新建教师记录使未读角标重新出现并显示 1');
 const teacherDb = await readDb(page);
 assert(teacherDb.length === 1 && teacherDb[0].mode === 'teacher', 'IndexedDB 记录根字段 mode=teacher');
 assert(teacherDb[0].moduleId === null && teacherDb[0].messages[1].meta.mode === 'teacher' && teacherDb[0].conversationId === 'fixture-teacher-conversation-token', '教师历史记录不绑定学科模块、保留教师回答 meta 与会话令牌');
@@ -493,7 +502,7 @@ assert(teacherDrawer.badgeHidden, '教师模式打开记录抽屉时顶部数量
 assert(!teacherDrawer.locked && teacherDrawer.tag === '教师模式 · 自由问答' && teacherDrawer.title.includes('家长会') && teacherDrawer.preview.includes('教师模式回答'), '教师模式抽屉完整显示教师记录（标题、预览、教师标签、非锁定）');
 await page.locator('#historyDrawer .history-open').first().click();
 await page.waitForFunction(() => document.getElementById('historyDrawer').hidden === true && document.querySelectorAll('.message').length === 2 && Boolean(document.querySelector('.assistant-bubble.teacher-answer')), { timeout: 8000 });
-assert(!(await page.locator('#historyCount').isHidden()) && (await page.locator('#historyCount').innerText()) === '1', '关闭抽屉后角标恢复为 1，教师记录可在教师模式重新打开恢复');
+assert(await page.locator('#historyCount').isHidden(), '教师模式关闭已查看的记录抽屉后角标保持清零，教师记录仍可在教师模式重新打开恢复');
 await page.locator('#teacherSwitch').click();
 await page.waitForFunction(() => document.getElementById('modePillText').textContent.includes('仅限高中九科') && document.getElementById('teacherModal').hidden === true, { timeout: 15000 });
 assert(true, '退出教师模式后恢复九科限制');
@@ -529,7 +538,7 @@ await page.waitForSelector('.toast.info', { timeout: 4000 });
 assert((await page.locator('.toast.info').last().innerText()).includes('教师模式') && await page.locator('#historyDrawer').isVisible(), '正常模式点击锁定教师记录只提示先开启教师模式，不打开内容');
 await page.locator('#historyClose').click();
 await page.waitForFunction(() => document.getElementById('historyDrawer').hidden === true, { timeout: 3000 });
-assert(!(await page.locator('#historyCount').isHidden()) && (await page.locator('#historyCount').innerText()) === '1', '关闭抽屉后恢复显示角标 1（教师记录保留）');
+assert(await page.locator('#historyCount').isHidden() && (await readDb(page)).length === 1 && (await readDb(page))[0].mode === 'teacher', '正常模式查看锁定教师记录后关闭抽屉：角标保持清零，教师记录仍保留在本机');
 
 // Re-enter teacher mode and restore the recorded teacher conversation from history.
 await page.locator('#teacherSwitch').click();
@@ -550,8 +559,9 @@ await page.waitForFunction(() => {
     const count = document.getElementById('historyCount');
     return document.querySelectorAll('.message').length === 4 && !document.querySelector('.message.pending, .message.assistant.streaming')
         && document.querySelectorAll('.message.assistant:not(.pending):not(.streaming) .assistant-bubble.teacher-answer').length === 2
-        && count.textContent === '1' && !count.hidden;
+        && count.hidden === true;
 }, { timeout: 10000 });
+assert(await page.locator('#historyCount').isHidden(), '已在记录中查看过的旧记录继续追问只更新原条目（createdAt 不变），角标保持清零不会误报为新记录');
 const teacherDb2 = await readDb(page);
 assert(teacherDb2.length === 1 && teacherDb2[0].mode === 'teacher' && teacherDb2[0].messages.length === 4 && teacherDb2[0].title.includes('家长会') && teacherDb2[0].messages[1].meta.mode === 'teacher' && teacherDb2[0].messages[3].meta.mode === 'teacher', '教师历史恢复后继续追问更新同一条记录（不新增重复条目、标题保持、保留两轮教师回答 meta）');
 await page.locator('#teacherSwitch').click();

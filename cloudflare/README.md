@@ -32,7 +32,7 @@
 
 ![v1.3 流式回答完成：最终消息替换加载气泡并完成 Markdown/公式排版](../docs/screenshots/cloudflare-streaming-done.png)
 
-### v1.4 已上线：教师模式也记录 + 打开记录时隐藏角标
+### v1.4 已上线：教师模式也记录 + 打开记录时隐藏角标（角标行为已被 v1.7 取代）
 
 - **教师模式同样保存**：教师模式每轮回答成功后写入同一个浏览器 IndexedDB（仍最多 60 条，正常与教师记录共享上限）。记录根字段带 `mode:"teacher"`，不绑定学科模块；教师回答消息保留 `meta.mode="teacher"`，并保留当前签名 `conversationId`（7 天）。教师模式也可点“记录”打开抽屉、查看、搜索、恢复并继续教师对话；切回正常模式后记录不会丢失。
 - **按模式锁定，避免越权/串用**：退出教师模式后，教师历史仍会出现在记录抽屉中并带金色“教师模式 · 自由问答”标签，但在正常模式下是锁定占位：标题统一显示“教师模式对话”，预览为“开启教师模式后可查看并继续此对话。”，不展示原始题干/回答；正常模式的搜索不会命中教师记录的正文或标题（用“教师/记录”等通用词仍能找到该锁定条目），删除按钮的 ARIA 名称也不含原文。点击锁定条目只提示先开启教师模式，不会加载或继续；重新登录教师后同一记录解锁并可恢复。反过来，在教师模式下正常模式记录也显示“需退出教师模式”，不能直接打开，防止把正常会话带入教师模式或反之。删除/清空仍可在任一模态的抽屉内管理本机记录。
@@ -61,6 +61,14 @@
 - **错误与降级**：权限拒绝/安全错误 → Toast“未获得摄像头权限…允许本站访问摄像头后重试，或改从相册或文件选择”；无设备/约束不支持 → “没有检测到可用摄像头…”；被占用/不可读 → “摄像头暂时无法读取…”；其他 → 检查设备与权限。失败均关闭弹窗、不生成附件并可用“从相册或文件选择”。桌面无 `getUserMedia` 时提示改从相册/文件选择。手机/平板 UA 仍走原生 `capture="environment"` 路径（独立 Android UA 上下文测试验证）。
 - **验收**：UI 夹具回归最终 **77/77 通过**（v1.5 为 71；净增 6 项）：无头 Edge + Chromium fake video device（`--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`，桌面上下文 `permissions:['camera']`）验证 `#cameraModal` 打开/ARIA/视口、fake video 1920×1080 正在播放且 1 条 live 轨道、Esc 后 srcObject 清空/所有轨道 ended/焦点归还/无附件、重新打开并点击“拍摄并识题”生成 JPEG dataURL 预览（alt 含 webcam-、状态先识别题目、累计流都 ended）、模拟 NotAllowedError 时关闭弹窗/无附件/权限错误 Toast；Android UA 点击拍照仍触发 `cameraInput capture=environment` filechooser 且 `cameraModal` 隐藏。全程无 pageerror/console.error/失败请求。Worker 23/23、Java 61/61；本功能为纯前端增量，未重跑真实模型 SSE E2E。
 - **边界**：自动化为 Chromium fake video device（1920×1080 测试画面），不是物理摄像头实拍；真实笔记本/外接摄像头画面质量、系统权限弹层、企业策略禁用、摄像头被其他程序占用（错误映射已实现但未实机注入）、手机真机权限/取消/旋转/HEIC 实拍仍需实机验证。`getUserMedia` 要求 HTTPS 或 localhost 且用户授权；旧桌面浏览器不支持时提示改从相册/文件选择。
+
+### v1.7 已上线：点开记录即清除角标（已读清零）
+
+- **最终语义**：顶栏“记录”上的数字改为**未读新记录数**（正常+教师的新记录，>99 显示 `99+`，记录总数仍显示在 title）。点开“记录”就把现有记录标为已读并清除角标；**关闭抽屉、刷新页面都不再恢复**（取代 v1.4–v1.6 的“打开隐藏、关闭恢复”）；之后只有新建记录（正常或教师新对话，`createdAt` 晚于已读时间戳）才重新显示未读数量；继续追问旧记录只更新同一条（`createdAt` 不变），不会误报为新未读；清空全部把已读时间戳重置为0。
+- **持久化与实现**：`localStorage['gaokao.historyBadgeSeenAt']` 保存已读时间戳（记录最大 `createdAt`，毫秒）；`loadCatalog` 启用 history 时读取；`markHistoryBadgeSeen()` 在 `openHistoryDrawer()`、抽屉打开时 `refreshHistoryRecords` 完成、清空全部后调用并写回；`historyNewRecordCount()` 统计 `createdAt > historyBadgeSeenAt` 的记录数；`updateHistoryCount()` 设置角标文本为未读数并 `hidden = unseenCount === 0 || state.historyOpen`。localStorage 不可用时降级为当前页面内存；隐私模式/清站点数据后旧记录可能重新计为未读。
+- **验收**：UI 夹具回归最终 **80/80 通过**（v1.6 为77；v1.7 净增3项），无 pageerror/console.error/失败请求：5条预置记录初始角标 `5` → 打开抽屉隐藏 → 关闭仍隐藏 → localStorage 时间戳>0 → 刷新后5条仍在且角标保持隐藏 → 清空重置 → 新建教师记录（拦截 SSE 夹具）未读角标重新出现且显示 `1` → 打开教师抽屉查看后隐藏、关闭保持隐藏且记录仍可恢复 → 正常模式查看锁定教师记录关闭后仍隐藏且教师记录保留 → 重新登录恢复 → 旧教师记录继续追问更新为4条消息但角标保持隐藏（不误报）。来源菜单/手机原生 capture/电脑 fake video 摄像头取景、截帧、轨道释放、权限拒绝等 v1.5/v1.6 断言继续通过。
+- **真实模型 + 真实 Edge 流式 E2E（v1.7 最终部署重跑）**：`ui-streaming-e2e.mjs` 全断言通过，0 pageerror/console.error/失败请求。教师真实长回答观察到 **21 个递增显示长度（6→946 字，约 1.54 秒）**、最终 946 字、KaTeX 5 个；新建教师记录未读角标 `1` → 点开记录关闭后保持清零且教师记录仍可恢复；退出教师后正常模式硬规则拒答约 **262ms**，新建正常记录使未读角标重新出现为 `1`（本机共2条，已读教师记录不计入），打开抽屉查看2条并关闭后角标保持清零、本机仍2条。截图 [cloudflare-teacher-history.png](../docs/screenshots/cloudflare-teacher-history.png) 与 [cloudflare-streaming-done.png](../docs/screenshots/cloudflare-streaming-done.png) 已更新。
+- **边界**：已读标记仅存当前浏览器 localStorage；换浏览器/清站点数据会丢失，旧记录可能重新视为未读；未做多标签页实时已读同步、隐私模式 localStorage 禁用降级、系统时钟回拨、createdAt 缺失/非法等异常自动验证（缺/非法 createdAt 不计未读）。Worker 23/23、Java 61/61 回归通过；本版为纯前端改动，未改 SSE/Worker/IndexedDB schema。
 
 ### 输入区学习模块快捷切换
 
@@ -111,7 +119,7 @@ Cloudflare Pages（项目 gaokao-ai-locusad）
 | 教师令牌 | HMAC-SHA256 签名，有效期由 `TEACHER_SESSION_MINUTES` 控制，默认 120 分钟；篡改或过期返回 401 `TEACHER_SESSION_EXPIRED` |
 | 会话上下文 | `conversationId` 是 HMAC 签名的自包含令牌（含最近 12 条消息），不依赖 KV/数据库；有效期 **7 天**；模式切换/会话损坏时自动开新会话；被审核拦截的交换不写入服务端历史 |
 | 图片识题 | 仅在线版：`POST /api/chat` 支持 `multipart/form-data`（`image` 文件 + 可选 `message`、`moduleId`、`conversationId`）。Qwen3.8-27B 只转写题干和图形说明，再由原有 Gate/Answer/Audit 处理；识别文字随响应 `recognized` 返回，便于前端展示与核对 |
-| 本机历史 | 仅在线版：正常与教师模式每轮成功后都写入 IndexedDB（最多 60 条共享上限）；支持分组、搜索、恢复继续提问、删除与清空；教师记录仅在教师模式解锁查看/继续，正常模式下锁定且不泄露正文/标题/搜索；打开记录抽屉隐藏顶栏数量角标，关闭后恢复；刷新/重开浏览器保留 |
+| 本机历史 | 仅在线版：正常与教师模式每轮成功后都写入 IndexedDB（最多 60 条共享上限）；支持分组、搜索、恢复继续提问、删除与清空；教师记录仅在教师模式解锁查看/继续，正常模式下锁定且不泄露正文/标题/搜索；v1.7 起角标为未读新记录数：点开记录即清除，关闭/刷新不恢复，仅之后新建记录再现未读数量（旧记录追问不重亮）；刷新/重开浏览器保留历史记录 |
 | 流式显示 | 仅在线版：`POST /api/chat/stream`，`text/event-stream`，事件 `phase`（阶段文案）、`recognized`（图片识别结果）、`delta`（约 10 字一段）、`done`（完整响应，与 `/api/chat` 字段相同）、`error`（流开始后的 422/503/500）。正常模式在输出审核完成前无 `delta`；`/api/chat` JSON 保留兼容；前端按 `capabilities.streaming` 自动选择 |
 | 教师退出 | 前端立即清空令牌并恢复九科限制；服务端令牌为无状态签名令牌，无法在过期前单独吊销（见下方安全说明） |
 
@@ -136,7 +144,7 @@ Workers AI 使用账号的每日免费额度（写稿时为每天 10,000 Neurons
 | [src/index.js](src/index.js) | Worker / Pages Function 全部后端逻辑（路由、教师鉴权、签名会话、规则预检、图片 multipart 校验、OCR/视觉回答、SSE `/api/chat/stream`、Workers AI 调用与能力声明） |
 | [src/generated.js](src/generated.js) | 由 Java 目录和提示词导出的数据，不应手改；修改规则请改 Java 源后重新导出 |
 | [test/worker.test.mjs](test/worker.test.mjs) | **23 项**本地自动化测试（Node 内置 test runner + 假 AI 绑定），覆盖原 12 项接口契约/教师认证/防伪造/范围拦截/503、图片轮 4 次调用顺序/识别 JSON/越界图/教师空 OCR/multipart 校验，以及 v1.3 正常流阶段→多 delta→done、审核拒绝时原文绝不出现在 SSE、教师流式去 `<think>`、图片流式、流式校验/错误事件、UTF-16 代理对拆分保护 |
-| [test/ui-feature-smoke.mjs](test/ui-feature-smoke.mjs) | 无真实模型浏览器回归：用 5 条 IndexedDB 夹具覆盖分组、搜索、二次确认删除/清空、含图片会话恢复、LaTeX 摘要清理、KaTeX 排版、桌面/手机布局；v1.4 新增教师模式（拦截 SSE 夹具提交真实前端流式写入）、教师记录解锁/重开恢复、正常模式锁定与搜索/ARIA 不泄露、打开抽屉隐藏角标/关闭恢复；v1.5 新增传题来源菜单（拍照 `capture=environment` / 相册文件）、键盘与焦点、filechooser/压缩预览、手机 390×844 视口断言；v1.6 新增桌面网页摄像头取景（fake video device：getUserMedia/video/截帧/轨道 ended/权限拒绝 Toast/手机 UA 分支）断言；最终部署上 **77 项断言通过** |
+| [test/ui-feature-smoke.mjs](test/ui-feature-smoke.mjs) | 无真实模型浏览器回归：用 5 条 IndexedDB 夹具覆盖分组、搜索、二次确认删除/清空、含图片会话恢复、LaTeX 摘要清理、KaTeX 排版、桌面/手机布局；v1.4 新增教师模式（拦截 SSE 夹具提交真实前端流式写入）、教师记录解锁/重开恢复、正常模式锁定与搜索/ARIA 不泄露、打开抽屉隐藏角标/关闭恢复；v1.5 新增传题来源菜单（拍照 `capture=environment` / 相册文件）、键盘与焦点、filechooser/压缩预览、手机 390×844 视口断言；v1.6 新增桌面网页摄像头取景（fake video device：getUserMedia/video/截帧/轨道 ended/权限拒绝 Toast/手机 UA 分支）断言；v1.7 新增记录角标已读清零/关闭不恢复/刷新保持/新建未读/旧记录追问不误亮断言；最终部署上 **80 项断言通过** |
 | [test/ui-image-e2e.mjs](test/ui-image-e2e.mjs) | 真实模型 + 真实浏览器端到端：上传数学题照片 → 识别/解析 → IndexedDB 历史 → 刷新恢复 → 同会话追问 → 新对话/大图/手机路径；会消耗 Workers AI 免费额度；v1.3 起等待断言已适配流式（等待 `.streaming` 结束后再取最终文本） |
 | [test/ui-streaming-e2e.mjs](test/ui-streaming-e2e.mjs) | 真实线上流式浏览器 E2E：教师模式长回答逐段增长/阶段/最终消息，并验证 v1.4 教师记录写入、教师抽屉解锁显示/恢复及角标隐藏；退出后正常模式硬规则 SSE 拒答与历史写入、正常抽屉中教师记录锁定/不泄露、角标恢复；会消耗一次教师真实模型调用 |
 | [scripts/build-pages.mjs](scripts/build-pages.mjs) | 复制静态前端，并用 esbuild 把 Worker 打成 `pages-dist/_worker.js` |
@@ -211,7 +219,7 @@ npm test          # 23 项，不需要网络或真实 Workers AI
 npm run build:pages
 
 # 可选浏览器回归（从仓库根目录执行；需要 playwright-core + Edge/Chrome；密码通过环境变量传入，不写入脚本）
-# 1) 夹具驱动的历史/图片/流式夹具/拍照传题/电脑摄像头 UI 回归（最终 77 项），不调用真实模型；脚本带 Chromium fake camera 参数
+# 1) 夹具驱动的历史/图片/流式夹具/拍照传题/电脑摄像头/记录角标 UI 回归（最终 80 项），不调用真实模型；脚本带 Chromium fake camera 参数
 PLAYWRIGHT_CORE_PATH=/path/to/playwright-core TEACHER_PASSWORD=... node cloudflare/test/ui-feature-smoke.mjs
 # 2) 真实线上图片首答 + 历史追问 E2E，会消耗 Workers AI 额度与 1~3 分钟
 PLAYWRIGHT_CORE_PATH=/path/to/playwright-core node cloudflare/test/ui-image-e2e.mjs
@@ -275,11 +283,18 @@ PLAYWRIGHT_CORE_PATH=/path/to/playwright-core TEACHER_PASSWORD=... node cloudfla
 - **UI 夹具回归**：`cloudflare/test/ui-feature-smoke.mjs` 最终 **77/77 全部通过**（v1.4 为 59、v1.5 为 71；v1.6 净增 6 项），无 pageerror/console.error/失败请求。使用 Edge headless + Chromium fake video device：`--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`，桌面上下文授予 camera 权限并包装 `getUserMedia` 记录流；fake video 1920×1080。新增/替换断言：① 桌面点击拍照传题打开 `#cameraModal`（面板 role=dialog、aria-modal=true，来源菜单收起，不触发普通 filechooser）；② 取景 `<video id="cameraPreview">` readyState>=2、videoWidth=1920、videoHeight=1080、paused=false、srcObject 非空、1 条 live video track、加载遮罩隐藏、`#cameraShutter` 可用、弹窗在视口内且无横向溢出；③ Esc 后弹窗隐藏、`video.srcObject===null`、所有已打开流的轨道 ended、无附件、焦点回 `#imageButton`；④ 重开并点击 `#cameraShutter`：弹窗隐藏、附件出现 `data:image/jpeg;base64,…`、`alt` 含 `webcam-`、状态“先识别题目”，累计流均 ended；⑤ 模拟 NotAllowedError：弹窗关闭、无附件、`.toast.error` 含“未获得摄像头权限/允许本站访问摄像头”；⑥ Android 14 Pixel UA 独立上下文点击拍照触发 filechooser 且其 element 为 `#cameraInput`（capture=environment、accept=image/*），`#cameraModal` 保持隐藏。原有来源菜单/键盘/Esc、相册/文件、手机 390×844 菜单、教师历史/锁定/角标等继续通过。
 - **未实拍边界**：fake video 设备不是真实物理摄像头；真实摄像头画质/对焦/系统权限弹层/企业策略禁用/占用（NotReadableError 只实现了错误映射，未实机注入）与手机真机相机权限/取消/旋转/HEIC 实拍未自动化。浏览器需安全上下文 HTTPS/localhost 且允许摄像头。Worker 仍 23/23、Java 仍 61/61；无真实模型调用，未重跑真实模型流式 E2E。相关文档已同步 v1.6：[方案规划](../docs/01-方案规划.md)、[架构设计](../docs/02-架构设计.md)、[测试用例](../docs/03-测试用例.md)。
 
+### v1.7 记录角标清零验收（2026-12-31，最终部署）
+
+- **UI 夹具回归**：`cloudflare/test/ui-feature-smoke.mjs` 最终 **80/80 全部通过**（v1.4 59、v1.5 71、v1.6 77；v1.7 净增3项），无 pageerror/console.error/失败请求。新增/更新：5条 IndexedDB 夹具初始角标 `5` 可见 → 点击记录打开抽屉后隐藏 → 点击关闭后仍隐藏（不再恢复显示5）→ `localStorage.gaokao.historyBadgeSeenAt` 为>0时间戳 → 刷新页面后 IndexedDB 仍5条但角标稳定隐藏 → 删除/清空记录角标隐藏、清空重置已读时间戳 → 清空后通过拦截 SSE 夹具完成一条教师真实前端流式提交，新建记录使未读角标重新出现为 `1` → 教师模式打开记录查看并关闭后保持清零，教师记录可重开恢复 → 正常模式查看锁定教师记录关闭后仍清零且教师记录保留 → 重新登录查看 → 旧教师记录继续追问更新原条目（消息4条）但角标保持隐藏，不误报新未读。
+- **真实模型 + 真实 Edge 流式 E2E 重跑**：日志 `ALL STREAM BROWSER CHECKS PASSED`；教师真实回答 21 个递增长度（6→946 字，约 1.54 秒），最终 946 字、KaTeX 5 个，新建教师记录后角标 `1`；点开记录并关闭后保持清零；正常硬规则 SSE 约 262ms，新建正常记录后未读角标 `1`（IndexedDB 共2条），打开记录查看并关闭后角标保持清零、本机仍2条；0 pageerror/0 console.error/0失败请求。截图已由该真实 E2E 更新。
+- **未验证/边界**：多标签页同步、localStorage 被禁用时的刷新降级、系统时钟大幅回拨、createdAt 缺失/非法不计未读等边界未自动化实机验证；已读状态仅存当前浏览器 localStorage，清站点数据/换浏览器会丢失并可能使旧记录重新计为未读。Worker 仍23/23、Java 仍61/61；无后端改动。三份文档同步为 v1.7：[方案规划](../docs/01-方案规划.md)、[架构设计](../docs/02-架构设计.md)、[测试用例](../docs/03-测试用例.md)。
+
 ### 已观察到的限制
 
 - 回答时延受 Workers AI 排队和输出长度影响明显；正常文字模式需要 3 次串行调用，代表子集最长约 42 秒；图片正常模式需要 4 次串行调用，真实观测首答 27.3–57.1 秒、同会话文字追问 19.2–24.2 秒，偶尔可能更久。前端没有设置短超时，会一直等待并以 pending 状态展示。
 - 免费额度会耗尽；若耗尽或上游异常返回 503。图片 OCR、视觉回答比纯文字消耗更多额度，仓库里的真实 E2E 脚本会发起两次真实模型调用。若用于真实班级/公开流量，建议开启 Workers Paid 并监控 Workers AI 用量，或为审核/视觉环节选择更稳定的付费模型。
 - 图片识题当前每轮仅支持 **1 张** JPG/PNG/WebP，浏览器端压缩为最长边 ≤1600px 的 JPEG，服务端上限 4MB；浏览器可解码的 HEIC 会先尝试转 JPEG，不能解码时提示换图。未做题目切边增强、手写体专项优化；模糊、反光、倾斜或复杂公式可能误识别，界面用“识别出的题目”卡片请用户复核，不代表自动批改或保证答案正确。`ui-image-e2e.mjs` 是真实模型抽样而非图片识别准确率评测。
+- **v1.7 记录角标**：点开“记录”后现有未读角标清除，关闭/刷新不恢复；后续只显示新建记录数（createdAt 晚于已读时间）。已读时间戳只在当前浏览器 localStorage，清站点数据/换浏览器/多标签页不会同步；旧记录可能在清除数据后重新计为未读。角标只影响提示，不影响历史记录/教师锁定/删除/清空与问答鉴权。
 - **拍照/电脑摄像头的设备差异与隐私（v1.6 更新）**：手机/平板使用 `capture="environment"` 原生 input；电脑/笔记本使用 `getUserMedia` 网页内取景（HTTPS/localhost，点击时请求摄像头许可、仅 video 不请求 audio），取消/Esc/遮罩/拍摄/异常都会停止轨道并清空 srcObject，只把当前帧转为 JPEG 进入原有压缩/预览/识别流程，不录制/不上传视频流。自动化用 Chromium fake video device 验证 API/轨道/截帧/权限错误，真实物理摄像头画质/系统权限弹层/企业策略阻止/占用与手机真机权限/取消/旋转/HEIC 仍需实机验证；桌面不支持 getUserMedia 时改提示从相册/文件选择。源文件仍限 ≤25MB，浏览器内压缩为最长边 ≤1600px 的 JPEG（≤4MB），无法解码时 Toast、不生成附件。
 - 历史记录仅存在此浏览器 IndexedDB（上限 60 条，正常+教师共享、自动淘汰最旧），没有账号、跨设备同步或云端备份；清理浏览器站点数据会丢失。服务端 `conversationId` 默认 7 天后过期，过期后仍可阅读本地旧记录，但继续提问会由 Worker 自动开新上下文，模型不一定记得很早的轮次；短期上下文只包含最近 12 条且助手消息截断 3000 字。v1.4 起正常与教师模式对话都保存为历史；教师记录在正常模式下锁定显示、不参与正文搜索，重新验证教师模式后才解锁查看/继续；正常模式记录在教师模式下也锁定。记录及图片预览、识别文字、问答均以未加密形式留在本机，共用设备请删除/清空或清除站点数据。
 - `$...$` 行内公式已加入前端 `renderMathInElement` 分隔符配置（放在 `$$` 之后）；这样 GLM/Llama 常见的数学输出可以正常渲染。若回答中出现表示货币的成对 `$`，可能被误判为公式，这是通用自动渲染的取舍；也在“识别出的题目”卡片中使用同一规则。

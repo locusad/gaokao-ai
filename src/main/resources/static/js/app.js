@@ -37,6 +37,7 @@
         attachment: null,
         attachmentBusy: false,
         historyOpen: false,
+        historyBadgeSeenAt: 0,
         historyRecords: [],
         historyLoading: false,
         historySearch: '',
@@ -265,6 +266,7 @@
         state.ready = true;
         applyFeatureAvailability();
         if (state.features.history) {
+            state.historyBadgeSeenAt = readHistoryBadgeSeenAt();
             refreshHistoryRecords({ render: false });
         }
 
@@ -2609,6 +2611,7 @@
 
     // ================================ 历史对话（IndexedDB）与题目图片 ================================
 
+    const HISTORY_BADGE_SEEN_KEY = 'gaokao.historyBadgeSeenAt';
     const HISTORY_DB_NAME = 'gaokao-ai-history';
     const HISTORY_STORE_NAME = 'conversations';
     const MAX_HISTORY_RECORDS = 60;
@@ -2745,6 +2748,10 @@
             warnHistoryStorage(error);
         } finally {
             state.historyLoading = false;
+            if (state.historyOpen) {
+                // Records refreshed while the drawer is open are already being viewed; mark them read.
+                markHistoryBadgeSeen();
+            }
             updateHistoryCount();
             if (shouldRender && state.historyOpen) {
                 renderHistoryList();
@@ -2771,12 +2778,39 @@
         els.historyButton.title = hint;
     }
 
+    function readHistoryBadgeSeenAt() {
+        const raw = safeStorageGet(HISTORY_BADGE_SEEN_KEY);
+        const value = Number(raw);
+        return Number.isFinite(value) && value > 0 ? value : 0;
+    }
+
+    function historyNewRecordCount() {
+        return state.historyRecords.reduce((count, record) => {
+            const createdAt = Number(record && record.createdAt);
+            return count + (Number.isFinite(createdAt) && createdAt > state.historyBadgeSeenAt ? 1 : 0);
+        }, 0);
+    }
+
+    function markHistoryBadgeSeen() {
+        // A record is "seen" once the drawer has been opened after it was created. Using createdAt (not
+        // updatedAt) means continuing an old conversation does not re-light the badge as a new record.
+        const newestCreatedAt = state.historyRecords.reduce((max, record) => {
+            const createdAt = Number(record && record.createdAt);
+            return Number.isFinite(createdAt) ? Math.max(max, createdAt) : max;
+        }, 0);
+        if (state.historyBadgeSeenAt !== newestCreatedAt) {
+            state.historyBadgeSeenAt = newestCreatedAt;
+            safeStorageSet(HISTORY_BADGE_SEEN_KEY, String(newestCreatedAt));
+        }
+    }
+
     function updateHistoryCount() {
-        const count = state.historyRecords.length;
+        const unseenCount = historyNewRecordCount();
         if (els.historyCount) {
-            els.historyCount.textContent = count > 99 ? '99+' : String(count);
-            // When the history drawer is open, hide the count badge on the topbar button; restore it on close.
-            els.historyCount.hidden = count === 0 || state.historyOpen;
+            els.historyCount.textContent = unseenCount > 99 ? '99+' : String(unseenCount);
+            // Opening the history drawer clears the badge permanently for existing records. Closing the
+            // drawer must not restore it; only newly created records later increase unseenCount again.
+            els.historyCount.hidden = unseenCount === 0 || state.historyOpen;
         }
         updateHistoryButtonHint();
     }
@@ -2815,6 +2849,7 @@
         clearTimeout(historyArmTimer);
         historyArmTimer = null;
         state.historyOpen = true;
+        markHistoryBadgeSeen();
         updateHistoryCount();
         state.historySearch = '';
         state.historyArmedDeleteId = null;
@@ -3197,6 +3232,7 @@
         }
         const hadActive = Boolean(state.historyId);
         state.historyRecords = [];
+        markHistoryBadgeSeen();
         if (hadActive) {
             resetActiveConversationAfterDelete();
         }

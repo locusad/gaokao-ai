@@ -123,7 +123,7 @@ assert(lastStream.at - firstStream.at >= 150, '流式更新持续约 ' + (lastSt
 assert(finalState && !finalState.pending && !finalState.streaming && finalState.assistantCount === 1, 'done 事件后加载气泡被最终助手消息替换，流式状态结束');
 assert(finalState.lastLen >= 300 && (finalState.katex >= 1 || !finalState.lastText.includes('$')), '最终回答完整显示；包含公式时使用 KaTeX 排版（本次公式节点 ' + finalState.katex + '）');
 assert(out.teacherTimeline.phases.some((label) => label.includes('正在思考并组织回答')), '等待阶段显示教师模式阶段文案');
-assert(finalState.historyCount === '1', '教师模式流式对话写入本机历史并显示角标 1');
+assert(finalState.historyCount === '1', '教师模式流式对话新建本机记录并显示未读角标 1');
 await page.evaluate(() => { document.getElementById('chatScroll').scrollTop = 0; });
 await sleep(200);
 await page.screenshot({ path: path.join(screenshots, 'cloudflare-streaming-done.png') });
@@ -154,7 +154,7 @@ assert(!teacherDrawer.locked && teacherDrawer.tag === '教师模式 · 自由问
 await page.screenshot({ path: path.join(screenshots, 'cloudflare-teacher-history.png') });
 await page.locator('#historyDrawer .history-open').first().click();
 await page.waitForFunction(() => document.getElementById('historyDrawer').hidden === true && document.querySelectorAll('.message').length === 2 && Boolean(document.querySelector('.assistant-bubble.teacher-answer')), { timeout: 8000 });
-assert(!(await page.locator('#historyCount').isHidden()) && (await page.locator('#historyCount').innerText()) === '1', '关闭抽屉后角标恢复为 1，教师模式可重新打开并恢复该记录');
+assert(await page.locator('#historyCount').isHidden(), 'v1.7：教师模式点开记录并关闭抽屉后角标保持清零，教师记录仍可重新打开恢复');
 
 // ---------- Exit teacher; normal hard-rule stream is quick and verifies normal SSE path in UI ----------
 await page.locator('#teacherSwitch').click();
@@ -174,7 +174,7 @@ const normalInfo = await page.evaluate(() => ({
 out.normalHardRule = { elapsedMs: Date.now() - normalStart, ...normalInfo };
 console.log('normal hard rule:', JSON.stringify(out.normalHardRule));
 assert(normalInfo.normalAnswer === '请提问与高中科目有关的问题', '退出教师模式后，正常模式 SSE 路径的固定拒答逐字正确');
-assert(normalInfo.historyCount === '2', '正常模式拒答会话写入本机历史，教师记录保留，角标变为 2');
+assert(normalInfo.historyCount === '1', 'v1.7：已读的教师记录不再计入角标；正常模式新建拒答记录后未读角标重新出现为 1（本机共 2 条）');
 
 // Normal mode sees the teacher record as locked/masked and contains no teacher-mode secret text.
 await page.locator('#historyButton').click();
@@ -200,7 +200,7 @@ assert(lockedView.lockedTitle === '教师模式对话' && lockedView.lockedTag =
 assert(!lockedView.drawerText.includes('光合作用'), '正常模式抽屉不泄露教师记录的题干与回答正文');
 await page.locator('#historyClose').click();
 await page.waitForFunction(() => document.getElementById('historyDrawer').hidden === true, { timeout: 3000 });
-assert(!(await page.locator('#historyCount').isHidden()) && (await page.locator('#historyCount').innerText()) === '2', '关闭抽屉后角标恢复显示 2');
+assert(await page.locator('#historyCount').isHidden() && (await page.evaluate(async () => new Promise((resolve) => { const req = indexedDB.open('gaokao-ai-history', 1); req.onsuccess = () => { const db = req.result; const count = db.transaction('conversations', 'readonly').objectStore('conversations').count(); count.onsuccess = () => { db.close(); resolve(count.result); }; }; }))) === 2, 'v1.7：正常模式打开记录查看两条后关闭抽屉，角标保持清零而本机仍保存 2 条记录');
 await writeFile(path.join(os.tmpdir(), 'gaokao-stream-browser.json'), JSON.stringify(out, null, 2));
 assert(errors.length === 0, '流式 UI 测试无 pageerror/console.error（' + errors.length + ' 条）');
 assert(requestsFailed.length === 0, '流式 UI 测试无失败请求（' + requestsFailed.length + ' 条）');
